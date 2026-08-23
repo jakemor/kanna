@@ -10,6 +10,8 @@ import {
   normalizeCodexRateLimits,
   normalizeAntigravityUsage,
   normalizeGrokAccountUsage,
+  normalizeCursorUsageLimits,
+  type CursorUsageRaw,
 } from "./usage-limits"
 
 const NOW = "2026-07-22T10:00:00.000Z"
@@ -454,6 +456,7 @@ describe("UsageLimitsManager", () => {
       fetchCodexRateLimits: async () => ({
         rateLimits: { limitId: "codex", primary: { usedPercent: 28, windowDurationMins: 300 } },
       }),
+      fetchCursorUsage: async () => null,
     })
     await manager.initialize()
 

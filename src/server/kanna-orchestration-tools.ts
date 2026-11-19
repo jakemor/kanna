@@ -245,7 +245,7 @@ export const ORCHESTRATION_TOOLS: readonly KannaToolDefinition[] = [
   },
   {
     name: "set_schedule",
-    description: "Send a message later, once or on a repeat. A new schedule needs newChat, the choice of where its runs go. Prefer one existing chat (newChat false, with chatId): an automation normally gets a sub-chat of its own, made with create_chat and titled for it, that every run reuses, so its history stays together. A new chat per run (newChat true) is only for runs that are each independent and should start fresh. Give exactly one of inMinutes, runAt, everyMinutes or dailyAt. Pass scheduleId to change or pause one.",
+    description: "Send a message later, once or on a repeat. A new schedule needs newChat, the choice of where its runs go. Prefer one existing chat (newChat false, with chatId): an automation normally gets a sub-chat of its own, made with create_chat and titled for it, that every run reuses, so its history stays together. A new chat per run (newChat true) is only for runs that are each independent and should start fresh. A run in a chat with a parent reports to that parent when it ends. Give exactly one of inMinutes, runAt, everyMinutes or dailyAt. Pass scheduleId to change or pause one.",
     schema: setSchedule,
     async execute(input, context) {
       const parsed = setSchedule.parse(input)

@@ -248,8 +248,10 @@ export interface ChatSchedule {
   createdByChatId?: string
   /**
    * Set when a sub-chat scheduled this for itself in a turn its parent was
-   * owed a report for. The run is more of the same work, so the turn it
-   * starts is reported to the parent too.
+   * owed a report for. Every run in a sub-chat is reported to its parent;
+   * this one is more of the work the parent asked for, so the parent waits
+   * on it as on the rest of that work. Another schedule's run only wakes
+   * the parent (`ChatRecord.reportScheduleId` on the server).
    */
   reportsToParent?: true
   /** Null once nothing is left to run: a one-shot that fired, or `maxRuns` reached. */

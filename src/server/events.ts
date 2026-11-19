@@ -209,6 +209,13 @@ export interface ChatRecord {
    * the parent has its latest reply and is waiting for the next.
    */
   reportedThrough?: number
+  /**
+   * Set with `reportOwed` when the turn owed is one a schedule started, not
+   * one the parent asked for: the id of that schedule. The parent hears how
+   * it ends but is not kept waiting on it (`ChatOrchestrator.holdsParent`).
+   * A message from the parent while it is set makes the report its own again.
+   */
+  reportScheduleId?: string
 }
 
 /** One file a chat changed, and the committed content it changed it from. */
@@ -350,6 +357,12 @@ export type ChatEvent =
       owed: boolean
       /** See `ChatRecord.reportedThrough`. Only with `owed: true`. Absent on old logs. */
       reportedThrough?: number
+      /**
+       * See `ChatRecord.reportScheduleId`. Read only on an `owed: true` event
+       * without `reportedThrough`, which arms a report: present arms one for
+       * that schedule's run, absent arms the parent's own.
+       */
+      scheduleId?: string
     }
   | {
       v: 2

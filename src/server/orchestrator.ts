@@ -532,8 +532,13 @@ export class ChatOrchestrator {
    * parent started does for as long as it works. An adopted one has turns its
    * parent never asked for (the user typing in it), so it holds the parent
    * only until the report it owes is in.
+   *
+   * Neither does while a schedule's run is what it owes (`reportScheduleId`).
+   * The parent never asked for that turn, and a schedule that runs every few
+   * minutes would keep it waiting for good. The report still wakes it.
    */
   private holdsParent(child: ChatRecord, seen?: Set<string>) {
+    if (child.reportScheduleId) return false
     if (this.isReportDue(child)) return true
     return !child.adopted && this.isLive(child.id, seen)
   }
@@ -563,8 +568,9 @@ export class ChatOrchestrator {
       if (!this.isReportDue(chat) && this.isSelfSettled(chat)) continue
       // A chat with a live sub-chat is live itself, so the wait goes all the
       // way up. A parent already in the set has had its own walked. The walk
-      // ends at an adopted chat that owes nothing (`holdsParent`).
-      while (chat?.parentChatId && (!chat.adopted || this.isReportDue(chat)) && !waiting.has(chat.parentChatId)) {
+      // ends at an adopted chat that owes nothing, and at one on a
+      // schedule's run (`holdsParent`).
+      while (chat?.parentChatId && !chat.reportScheduleId && (!chat.adopted || this.isReportDue(chat)) && !waiting.has(chat.parentChatId)) {
         waiting.add(chat.parentChatId)
         chat = this.store.getChat(chat.parentChatId)
       }
@@ -592,6 +598,12 @@ export class ChatOrchestrator {
    */
   private isReportDue(child: ChatRecord) {
     return Boolean(child.reportOwed) || this.reporting.has(child.id)
+  }
+
+  /** The parent a sub-chat's report would reach. None when it is gone or put away, where `deliverReport` drops a report. */
+  private reportableParent(chat: ChatRecord) {
+    const parent = chat.parentChatId ? this.store.getChat(chat.parentChatId) : null
+    return parent && !parent.archivedAt ? parent : null
   }
 
   private statusOf(chat: ChatRecord): AgentChatStatus {
@@ -1217,6 +1229,7 @@ export class ChatOrchestrator {
       parent: target.parentChatId ? { parentChatId: target.parentChatId, adopted: Boolean(target.adopted) } : null,
       reportOwed: Boolean(target.reportOwed),
       reportedThrough: target.reportedThrough,
+      reportScheduleId: target.reportScheduleId,
       hidden: Boolean(target.hidden),
     }
     await this.store.setChatParent(target.id, { parentChatId: actorChatId, adopted: true })
@@ -1235,9 +1248,12 @@ export class ChatOrchestrator {
       undo: async () => {
         await this.store.setChatParent(target.id, former.parent)
         await this.store.setChatHidden(target.id, former.hidden)
-        if (!former.reportOwed) await this.store.setReportOwed(target.id, false)
-        else if (former.reportedThrough === undefined) await this.store.setReportOwed(target.id, true)
-        else await this.store.setReportedThrough(target.id, former.reportedThrough)
+        if (!former.reportOwed) {
+          await this.store.setReportOwed(target.id, false)
+          return
+        }
+        await this.store.setReportOwed(target.id, true, { scheduleId: former.reportScheduleId })
+        if (former.reportedThrough !== undefined) await this.store.setReportedThrough(target.id, former.reportedThrough)
       },
     }
   }
@@ -1272,7 +1288,8 @@ export class ChatOrchestrator {
   ): Promise<{ queuedMessageId?: string }> {
     const source: MessageSource = { kind: "agent", chatId: actorChatId }
     // Marked before the turn starts: a turn that fails at once still ends, and
-    // that end is what sends the report.
+    // that end is what sends the report. One owed for a schedule's run becomes
+    // the parent's own, which it waits on (`ChatRecord.reportScheduleId`).
     if (options.report) await this.store.setReportOwed(target.id, true)
     try {
       if (options.steer) {
@@ -1593,9 +1610,14 @@ export class ChatOrchestrator {
       const own = this.ownRun(chat)
       const provider = schedule.provider ?? own.provider ?? undefined
       const sameProvider = provider === own.provider
-      // Before the turn starts, like a parent's own message (`send`).
-      const arms = Boolean(schedule.reportsToParent && chat.parentChatId && !chat.reportOwed)
-      if (arms) await this.store.setReportOwed(chat.id, true)
+      // A sub-chat reports every turn a schedule starts in it, as it reports
+      // the turns its parent asks for. Armed before the turn starts, like a
+      // parent's own message (`send`). One already owed stays as it is: the
+      // parent asked for that turn, and this one is reported with it. A run
+      // its parent asked for (`reportsToParent`) holds the parent as the rest
+      // of that work does; any other only wakes it (`reportScheduleId`).
+      const arms = Boolean(this.reportableParent(chat) && !chat.reportOwed)
+      if (arms) await this.store.setReportOwed(chat.id, true, schedule.reportsToParent ? undefined : { scheduleId: schedule.id })
       try {
         await this.commands.send({
           type: "chat.send",
@@ -1616,18 +1638,37 @@ export class ChatOrchestrator {
 
     if (!this.store.getProject(schedule.target.projectId)) return { outcome: "gone" }
     if (schedule.lastRunChatId && this.isLive(schedule.lastRunChatId)) return { outcome: "skipped" }
-    // A schedule from before the choice was asked follows Delegator mode, as the user's own chats do.
-    const chatId = (await this.commands.create(schedule.target.projectId, undefined, schedule.target.delegator === undefined ? undefined : { delegator: schedule.target.delegator })).result.chatId
+    // A sub-chat's work all goes up to its parent, so the chats its schedule
+    // makes are its sub-chats and report to it. They are listed all the same,
+    // as the instructions promise of a chat per run. A schedule the user or a
+    // top-level chat set makes chats of the user's own.
+    const creator = schedule.createdByChatId ? this.store.getChat(schedule.createdByChatId) : null
+    const parent = creator?.parentChatId && !creator.archivedAt ? creator : null
+    const chatId = (await this.commands.create(
+      schedule.target.projectId,
+      parent ? { createdByChatId: parent.id, parentChatId: parent.id } : undefined,
+      {
+        // A schedule from before the choice was asked follows Delegator mode, as the user's own chats do.
+        ...(schedule.target.delegator === undefined ? {} : { delegator: schedule.target.delegator }),
+        ...(parent ? { hidden: false } : {}),
+      },
+    )).result.chatId
     await this.commands.rename(chatId, schedule.name)
-    await this.commands.send({
-      type: "chat.send",
-      chatId,
-      content: schedule.content,
-      provider: schedule.provider,
-      model: schedule.model,
-      effort: schedule.effort,
-      planMode: schedule.planMode,
-    }, { source })
+    if (parent) await this.store.setReportOwed(chatId, true, { scheduleId: schedule.id })
+    try {
+      await this.commands.send({
+        type: "chat.send",
+        chatId,
+        content: schedule.content,
+        provider: schedule.provider,
+        model: schedule.model,
+        effort: schedule.effort,
+        planMode: schedule.planMode,
+      }, { source })
+    } catch (error) {
+      if (parent) await this.store.setReportOwed(chatId, false).catch(() => {})
+      throw error
+    }
     return { outcome: "sent", chatId }
   }
 
@@ -1833,7 +1874,11 @@ export class ChatOrchestrator {
       notices.push("<system-message>This is Kanna reporting on chats you started, not a message from the user. Carry on with what you were doing for the user.</system-message>")
     } else if (source?.kind === "schedule") {
       const schedule = this.store.getSchedule(source.scheduleId)
-      notices.push(`<system-message>This message was sent by the schedule "${schedule?.name ?? "unknown"}" (schedule id ${source.scheduleId}), not typed by the user just now.${agentNote}</system-message>`)
+      // The agent writes its last reply for whoever reads it, so it is told who does.
+      const chat = this.store.getChat(chatId)
+      const parent = chat?.reportOwed && chat.parentChatId ? this.store.getChat(chat.parentChatId) : null
+      const parentNote = parent ? ` Your final reply is sent to the Kanna chat "${parent.title}" (chat id ${parent.id}), the parent of this chat, when you finish.` : ""
+      notices.push(`<system-message>This message was sent by the schedule "${schedule?.name ?? "unknown"}" (schedule id ${source.scheduleId}), not typed by the user just now.${parentNote}${agentNote}</system-message>`)
     }
     // An adopted chat is listed only while a result from it is still to come.
     const running = this.childrenOf(chatId).filter((child) => this.isLive(child.id) && (!child.adopted || this.isReportDue(child)))
@@ -1906,6 +1951,11 @@ export class ChatOrchestrator {
     }
     for (const schedule of this.followUpSchedules(chat.id)) {
       lines.push(`It set itself the schedule "${schedule.name}", which next runs at ${iso(schedule.nextRunAt!)}. The turn each run starts is reported here too.`)
+    }
+    // A report the parent did not ask for. Without this it reads as an answer to its last message.
+    if (chat.reportScheduleId) {
+      const schedule = this.store.getSchedule(chat.reportScheduleId)
+      lines.push(`The schedule "${schedule?.name ?? "unknown"}" (schedule id ${chat.reportScheduleId}) started this turn, not a message from you. A later run's report is left out while one from this chat still waits here unread. read_chat reads every run.`)
     }
     if (outcome.cut && !options?.replyReported) {
       const { index, textOffset, totalChars } = outcome.cut
@@ -1990,6 +2040,7 @@ export class ChatOrchestrator {
     const parentChatId = chat.parentChatId
     // Written now, from the turn that earned it, before anything can change.
     const section = this.buildSection(parentChatId, chat, { replyReported: chat.reportedThrough === through })
+    const scheduled = Boolean(chat.reportScheduleId)
     // This report covers the turn that ended last. See `owedTurns`.
     this.owedTurns.delete(chatId)
     this.reporting.add(chatId)
@@ -2001,7 +2052,7 @@ export class ChatOrchestrator {
         await this.store.setReportOwed(chatId, false)
         this.watchForLaterTurn(chatId)
       }
-      await this.deliverInTurn(parentChatId, chatId, section)
+      await this.deliverInTurn(parentChatId, chatId, section, { scheduled })
     } catch (error) {
       this.onError(`could not report sub-chat ${chatId} to its parent: ${errorMessage(error)}`)
     } finally {
@@ -2034,10 +2085,11 @@ export class ChatOrchestrator {
     if (chat.reportedThrough === through) return
     const parentChatId = chat.parentChatId
     const section = this.buildSection(parentChatId, chat)
+    const scheduled = Boolean(chat.reportScheduleId)
     this.reporting.add(chatId)
     try {
       await this.store.setReportedThrough(chatId, through)
-      await this.deliverInTurn(parentChatId, chatId, section)
+      await this.deliverInTurn(parentChatId, chatId, section, { scheduled })
     } catch (error) {
       this.onError(`could not report sub-chat ${chatId} to its parent: ${errorMessage(error)}`)
     } finally {
@@ -2094,9 +2146,9 @@ export class ChatOrchestrator {
    * One delivery at a time per parent: two sub-chats finishing together would
    * each miss the other's report in the queue and send two.
    */
-  private deliverInTurn(parentChatId: string, chatId: string, section: ReportSection) {
+  private deliverInTurn(parentChatId: string, chatId: string, section: ReportSection, options?: { scheduled?: boolean }) {
     const previous = this.deliveries.get(parentChatId) ?? Promise.resolve()
-    const delivery = previous.then(() => this.deliverReport(parentChatId, chatId, section))
+    const delivery = previous.then(() => this.deliverReport(parentChatId, chatId, section, options))
     const tail = delivery.catch(() => {})
     this.deliveries.set(parentChatId, tail)
     void tail.then(() => {
@@ -2105,13 +2157,22 @@ export class ChatOrchestrator {
     return delivery
   }
 
-  private async deliverReport(parentChatId: string, chatId: string, section: ReportSection) {
+  /**
+   * `scheduled`: the report of a turn a schedule started (`reportScheduleId`).
+   * One that finds a report from the same chat still unread in the parent's
+   * queue is dropped. The parent reads one result from that chat per turn of
+   * its own, and a schedule that runs every few minutes against a parent
+   * busy for an hour would otherwise heap a section per run into its next
+   * message. The section says so, and read_chat reads the runs left out.
+   */
+  private async deliverReport(parentChatId: string, chatId: string, section: ReportSection, options?: { scheduled?: boolean }) {
     const parent = this.store.getChat(parentChatId)
     // A report to a chat the user put away would bring it back uninvited.
     if (!parent || parent.archivedAt) return
     let chatIds = [chatId]
     let before = ""
     const waiting = this.store.getQueuedMessages(parent.id).find((message) => message.source?.kind === "report")
+    if (options?.scheduled && waiting?.source?.kind === "report" && waiting.source.chatIds.includes(chatId)) return
     if (waiting?.source?.kind === "report") {
       // Added to, not rewritten: what it already says is a reply of its own,
       // and a sub-chat that reports again before the parent reads it would

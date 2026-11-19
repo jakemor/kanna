@@ -857,9 +857,12 @@ export class EventStore {
         if (event.owed) {
           chat.reportOwed = true
           if (event.reportedThrough !== undefined) chat.reportedThrough = event.reportedThrough
+          else if (event.scheduleId) chat.reportScheduleId = event.scheduleId
+          else delete chat.reportScheduleId
         } else {
           delete chat.reportOwed
           delete chat.reportedThrough
+          delete chat.reportScheduleId
         }
         break
       }
@@ -1938,16 +1941,23 @@ export class EventStore {
     await this.append(this.chatsLogPath, event)
   }
 
-  /** Marks whether a sub-chat still owes its parent a report. See `ChatRecord.reportOwed`. */
-  async setReportOwed(chatId: string, owed: boolean) {
+  /**
+   * Marks whether a sub-chat still owes its parent a report. See
+   * `ChatRecord.reportOwed`. `scheduleId` arms it for a schedule's run
+   * (`ChatRecord.reportScheduleId`); arming without it, on a chat that owes
+   * one for a schedule, makes the report the parent's own.
+   */
+  async setReportOwed(chatId: string, owed: boolean, options?: { scheduleId?: string }) {
     const chat = this.requireChat(chatId)
-    if (Boolean(chat.reportOwed) === owed) return
+    const scheduleId = owed ? options?.scheduleId : undefined
+    if (Boolean(chat.reportOwed) === owed && chat.reportScheduleId === scheduleId) return
     const event: ChatEvent = {
       v: STORE_VERSION,
       type: "chat_report_owed_set",
       timestamp: Date.now(),
       chatId,
       owed,
+      ...(scheduleId ? { scheduleId } : {}),
     }
     await this.append(this.chatsLogPath, event)
   }

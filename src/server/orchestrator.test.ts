@@ -675,6 +675,17 @@ describe("limits", () => {
     expect(child.planMode).toBe(true)
     expect(codex.turn(child.chatId).planMode).toBe(true)
   })
+
+  test("a chat in plan mode cannot schedule work on a provider with no read-only mode", async () => {
+    const { orchestrator, userChat } = await setup()
+    const root = await userChat("plan the migration", { planMode: true })
+    // A schedule runs later with nobody to hold it to this chat's mode, and
+    // cursor is started with full access whatever mode it is asked for.
+    await expect(orchestrator.setSchedule(root, { message: "just do it", newChat: true, delegator: false, provider: "cursor", inMinutes: 1 }))
+      .rejects.toThrow("read-only")
+    await expect(orchestrator.setSchedule(root, { message: "look around", newChat: true, delegator: false, inMinutes: 1 }))
+      .resolves.toMatchObject({ planMode: true })
+  })
 })
 
 describe("messages between chats", () => {
@@ -1061,6 +1072,21 @@ describe("schedules", () => {
     await until(() => codex.turnsFor(root).length === 2, "the scheduled turn")
     expect(codex.turn(root).content).toContain("sent by the schedule")
     expect(prompts(root)[1]).toMatchObject({ content: "check the deploy", source: { kind: "schedule" } })
+  })
+
+  test("a schedule that names no mode runs in its chat's, and not on a provider that cannot hold to it", async () => {
+    const { orchestrator, store, userChat, setClock } = await setup()
+    const root = await userChat()
+    setClock(1_000_000)
+    // Saved while the chat had full access, for a provider with no read-only mode.
+    await orchestrator.setSchedule(root, { message: "tidy the repo", newChat: false, provider: "cursor", inMinutes: 10 })
+    // Since then the chat went into plan mode. The run would take that mode
+    // from the chat, and cursor would be started with full access all the same.
+    await store.setPlanMode(root, true)
+
+    setClock(1_000_000 + 10 * 60_000)
+    await orchestrator.runDueSchedules()
+    expect(store.getQueuedMessages(root)).toEqual([])
   })
 
   test("a repeating schedule skips a run while its last message is still waiting", async () => {

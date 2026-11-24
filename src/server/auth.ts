@@ -25,6 +25,7 @@ const MAX_LOGIN_WAIT_MS = 30_000
 /** A quiet quarter of an hour and the count starts over. */
 const LOGIN_FAILURE_MEMORY_MS = 15 * 60_000
 const MAX_TRACKED_LOGIN_CLIENTS = 10_000
+const MAX_LOGIN_BODY_BYTES = 16 * 1024
 
 /** One key per IPv4 address and per IPv6 /64, which is what one customer is handed. */
 export function loginClientKey(address: string | null | undefined) {
@@ -84,6 +85,8 @@ export function createLoginThrottle(now: () => number = Date.now): LoginThrottle
 
 export interface AuthManager {
   isAuthenticated(req: Request): boolean
+  /** The signed-in session this request carries, or null. Names the session to its sockets. */
+  sessionOf(req: Request): string | null
   validateOrigin(req: Request): boolean
   redirectToApp(req: Request): Response
   /** `clientAddress` is who is guessing, for the wrong-password backoff. */
@@ -156,18 +159,47 @@ function buildCookie(name: string, value: string, req: Request, trustProxy: bool
   return parts.join("; ")
 }
 
+/** The body was larger than a login is. */
+export class BodyTooLarge extends Error {}
+
+/**
+ * A request's body, read no further than `limit` bytes. Content-Length is the
+ * sender's word and a chunked body has none, so the count is of what arrives:
+ * one byte over and reading stops, with what came before thrown away.
+ */
+export async function readBodyWithin(req: Request, limit: number): Promise<Uint8Array> {
+  if (Number(req.headers.get("content-length") ?? 0) > limit) throw new BodyTooLarge()
+  if (!req.body) return new Uint8Array()
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel().catch(() => {})
+      throw new BodyTooLarge()
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks)
+}
+
 async function readLoginForm(req: Request) {
   const contentType = req.headers.get("content-type") ?? ""
+  // Parsed from the bytes that were let in, never from the request's own stream.
+  const bounded = new Response(await readBodyWithin(req, MAX_LOGIN_BODY_BYTES), { headers: { "content-type": contentType } })
 
   if (contentType.includes("application/json")) {
-    const payload = await req.json() as { password?: unknown; next?: unknown }
+    const payload = await bounded.json() as { password?: unknown; next?: unknown }
     return {
-      password: typeof payload.password === "string" ? payload.password : "",
-      nextPath: sanitizeNextPath(typeof payload.next === "string" ? payload.next : "/"),
+      password: typeof payload?.password === "string" ? payload.password : "",
+      nextPath: sanitizeNextPath(typeof payload?.next === "string" ? payload.next : "/"),
     }
   }
 
-  const formData = await req.formData()
+  const formData = await bounded.formData()
   return {
     password: String(formData.get("password") ?? ""),
     nextPath: sanitizeNextPath(String(formData.get("next") ?? "/")),
@@ -201,6 +233,11 @@ export function createAuthManager(password: string, options: AuthManagerOptions 
   function isAuthenticated(req: Request) {
     const sessionToken = getSessionToken(req)
     return Boolean(sessionToken && sessions.has(sessionToken))
+  }
+
+  function sessionOf(req: Request) {
+    const sessionToken = getSessionToken(req)
+    return sessionToken && sessions.has(sessionToken) ? sessionToken : null
   }
 
   function validateOrigin(req: Request) {
@@ -251,16 +288,40 @@ export function createAuthManager(password: string, options: AuthManagerOptions 
     }
 
     const client = loginClientKey(clientAddress)
-    const waitMs = throttle.waitMs(client)
-    if (waitMs > 0) {
+    const wait = () => {
+      const waitMs = throttle.waitMs(client)
+      if (waitMs <= 0) return null
       const seconds = Math.ceil(waitMs / 1000)
       return Response.json(
         { error: `Too many wrong passwords. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`, retryAfterSeconds: seconds },
         { status: 429, headers: { "Retry-After": String(seconds) } },
       )
     }
+    // A client that is waiting is told so before a byte of its body is read:
+    // what it sends meanwhile costs this server nothing.
+    const waitingAlready = wait()
+    if (waitingAlready) return waitingAlready
 
-    const { password: candidate, nextPath } = await readLoginForm(req)
+    // A login is a password and a path. Anything larger is not one, and this
+    // route is the one a stranger can post to. The limit is on what is read,
+    // not on what the request says its length is.
+    const form = await readLoginForm(req).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
+    // Looked at again, now that the body is in: the check, the compare and the
+    // count below run with no await between them. With only the check above,
+    // any number of guesses sent at once would all pass it before the first of
+    // them was counted, and the wait would slow nobody down.
+    const waiting = wait()
+    if (waiting) return waiting
+    if (!form.ok) {
+      return form.error instanceof BodyTooLarge
+        ? Response.json({ error: "Request too large" }, { status: 413 })
+        : Response.json({ error: "Invalid login request" }, { status: 400 })
+    }
+
+    const { password: candidate, nextPath } = form.value
     if (!verifyPassword(candidate)) {
       throttle.recordFailure(client)
       return Response.json({ error: "Invalid password" }, { status: 401 })
@@ -285,6 +346,7 @@ export function createAuthManager(password: string, options: AuthManagerOptions 
 
   return {
     isAuthenticated,
+    sessionOf,
     validateOrigin,
     redirectToApp,
     handleLogin,

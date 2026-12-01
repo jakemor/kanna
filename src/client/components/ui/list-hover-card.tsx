@@ -3,6 +3,17 @@ import { createPortal } from "react-dom"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import { useHasFinePointer } from "../../lib/pointer"
 import { cn } from "../../lib/utils"
+import {
+  type CardSide,
+  isAimingMove,
+  isInsideTriangle,
+  type Point,
+  type PointerSample,
+  SAFE_TRIANGLE_STOP_MS,
+  safeTriangle,
+  toCardSide,
+  type Triangle,
+} from "./safe-triangle"
 
 /**
  * The surface every hover card in the app shares: the chat and channel cards
@@ -24,14 +35,6 @@ export const HOVER_CARD_SURFACE_CLASSNAME =
  * shape and timing are being judged. Off, nothing about the behaviour changes.
  */
 const SHOW_SAFE_TRIANGLE = false
-
-/** How far behind the pointer the triangle's point sits, so the pointer is inside it and not on its tip. */
-const SAFE_TRIANGLE_APEX_BACKSET_PX = 6
-/**
- * How long the pointer may rest inside the triangle on another row before
- * that row gets the card after all. Resting there is not aiming at the card.
- */
-const SAFE_TRIANGLE_REST_MS = 300
 
 /** How close to the window's edges a card may come. */
 const COLLISION_PADDING_PX = 12
@@ -71,21 +74,6 @@ const LIST_HOVER_CARD_ATTRIBUTE = "data-list-hover-card"
 /** How soon after mounting a pointer found on a row is taken to have been there all along. */
 const HELD_ON_MOUNT_MS = 1000
 
-interface Point {
-  x: number
-  y: number
-}
-
-function isInsideTriangle(point: Point, a: Point, b: Point, c: Point) {
-  const side = (p: Point, q: Point, r: Point) => (p.x - r.x) * (q.y - r.y) - (q.x - r.x) * (p.y - r.y)
-  const first = side(point, a, b)
-  const second = side(point, b, c)
-  const third = side(point, c, a)
-  const hasNegative = first < 0 || second < 0 || third < 0
-  const hasPositive = first > 0 || second > 0 || third > 0
-  return !(hasNegative && hasPositive)
-}
-
 /**
  * A list's hover card: one card for the whole list, anchored to whichever row
  * is under the pointer.
@@ -112,8 +100,10 @@ function isInsideTriangle(point: Point, a: Point, b: Point, c: Point) {
  *     pointer is inside the triangle from where it left the row to the card's
  *     near edge, those rows don't take the card. It is geometry, not an
  *     element: nothing covers the rows, so they still take clicks and scroll.
- *     A pointer that stops inside it has stopped aiming, and the row it is on
- *     gets the card.
+ *     It holds only while the pointer moves like it is aiming: one that stops,
+ *     slows to a drift or turns back has stopped aiming, and the row it is on
+ *     gets the card at once. Inside alone used to be enough, and the card
+ *     stayed up over a slow drift down the list (`safe-triangle.ts`).
  *
  * Desktop only: hover isn't a touch gesture, and a card that opened on tap
  * would fight the row's own tap.
@@ -209,33 +199,24 @@ export function ListHoverCard({
   // The safe triangle's point: where the pointer last was on the card's row.
   const apexRef = useRef<Point | null>(null)
   const pointerRef = useRef<Point | null>(null)
+  // The last `pointermove`, for the speed and direction of the next one.
+  const lastMoveRef = useRef<PointerSample | null>(null)
   const restTimerRef = useRef<number | null>(null)
   const triangleRef = useRef<HTMLDivElement | null>(null)
 
-  const getSafeTriangle = useCallback((): [Point, Point, Point] | null => {
+  const getSafeTriangle = useCallback((): { triangle: Triangle; side: CardSide } | null => {
     const content = contentRef.current
     const apex = apexRef.current
     if (!content || !apex) return null
-    const rect = content.getBoundingClientRect()
     // Where Radix actually put it: a card with no room on its side flips.
-    const placed = content.dataset.side
-    if (placed === "bottom" || placed === "top") {
-      // Above or below its row: the card's near edge runs side to side.
-      const opensDown = placed === "bottom"
-      const nearY = opensDown ? rect.top : rect.bottom
-      const apexY = apex.y + (opensDown ? -SAFE_TRIANGLE_APEX_BACKSET_PX : SAFE_TRIANGLE_APEX_BACKSET_PX)
-      return [{ x: apex.x, y: apexY }, { x: rect.left, y: nearY }, { x: rect.right, y: nearY }]
-    }
-    const opensRight = placed !== "left"
-    const nearX = opensRight ? rect.left : rect.right
-    const apexX = apex.x + (opensRight ? -SAFE_TRIANGLE_APEX_BACKSET_PX : SAFE_TRIANGLE_APEX_BACKSET_PX)
-    return [{ x: apexX, y: apex.y }, { x: nearX, y: rect.top }, { x: nearX, y: rect.bottom }]
+    const placed = toCardSide(content.dataset.side)
+    return { triangle: safeTriangle(apex, content.getBoundingClientRect(), placed), side: placed }
   }, [])
 
   const drawSafeTriangle = useCallback(() => {
     const element = triangleRef.current
     if (!element) return
-    const triangle = getSafeTriangle()
+    const triangle = getSafeTriangle()?.triangle
     if (!triangle) {
       element.style.display = "none"
       return
@@ -358,11 +339,47 @@ export function ListHoverCard({
       dismissedKeyRef.current = key
     }
 
+    /** Notes a move for the next one to be judged against, and returns the one before. */
+    function recordMove(event: PointerEvent) {
+      const previous = lastMoveRef.current
+      if (event.type === "pointermove") {
+        lastMoveRef.current = { x: event.clientX, y: event.clientY, time: event.timeStamp }
+      }
+      return previous
+    }
+
+    /**
+     * Whether the card stays held for a pointer on its way across: inside the
+     * triangle, and, for a move, still moving like it is aiming (see
+     * `safe-triangle.ts`). The `pointerover` and `pointerleave` a move brings
+     * with it are judged on geometry alone; the move itself follows.
+     */
+    function isAiming(event: PointerEvent, point: Point, previous: PointerSample | null) {
+      const aim = hoveredKeyRef.current === null ? null : getSafeTriangle()
+      if (!aim || !isInsideTriangle(point, aim.triangle)) return false
+      if (event.type !== "pointermove") return true
+      return isAimingMove(previous, { ...point, time: event.timeStamp }, aim.side)
+    }
+
+    /**
+     * Held only until the pointer stops. Every move inside the triangle
+     * restarts this, and the next move comes within a frame, so it only runs
+     * out on a pointer that has really stopped, and then it runs out fast.
+     */
+    function holdUntilStopped(onStop: () => void) {
+      clearRestTimer()
+      restTimerRef.current = window.setTimeout(() => {
+        restTimerRef.current = null
+        onStop()
+      }, SAFE_TRIANGLE_STOP_MS)
+    }
+
     // `pointerover` for a row arriving under a still pointer (a scroll, a
     // re-order), `pointermove` for everything else: the triangle is left
     // between two moves on the same row, which fires no `pointerover`.
     function track(event: PointerEvent) {
       if (event.pointerType === "touch") return
+      const previous = recordMove(event)
       const point = { x: event.clientX, y: event.clientY }
       pointerRef.current = point
       if (holdFirstRowRef.current) {
@@ -388,22 +405,24 @@ export function ListHoverCard({
         return
       }
 
-      const triangle = hoveredKeyRef.current === null ? null : getSafeTriangle()
-      if (triangle && isInsideTriangle(point, ...triangle)) {
+      if (isAiming(event, point, previous)) {
         // On its way to the card across another row. Held, unless it stops.
-        clearRestTimer()
-        restTimerRef.current = window.setTimeout(() => {
-          restTimerRef.current = null
+        holdUntilStopped(() => {
           const rested = pointerRef.current
           if (!rested) return
           const under = document.elementFromPoint(rested.x, rested.y)
           if (under && container!.contains(under)) settle(keyAt(under), rested)
-        }, SAFE_TRIANGLE_REST_MS)
+        })
         return
       }
 
       settle(key, point)
       drawSafeTriangle()
+    }
+
+    function closeFromOutside() {
+      stopTrackingOutside()
+      setHovered(null)
     }
 
     // The triangle does not stop at the list's edge. From the last row, or
@@ -419,20 +438,14 @@ export function ListHoverCard({
         stopTrackingOutside()
         return
       }
+      const previous = recordMove(event)
       const point = { x: event.clientX, y: event.clientY }
       pointerRef.current = point
-      const triangle = getSafeTriangle()
-      if (!triangle || !isInsideTriangle(point, ...triangle)) {
-        stopTrackingOutside()
-        setHovered(null)
+      if (!isAiming(event, point, previous)) {
+        closeFromOutside()
         return
       }
-      clearRestTimer()
-      restTimerRef.current = window.setTimeout(() => {
-        restTimerRef.current = null
-        stopTrackingOutside()
-        setHovered(null)
-      }, SAFE_TRIANGLE_REST_MS)
+      holdUntilStopped(closeFromOutside)
     }
 
     function stopTrackingOutside() {
@@ -447,9 +460,11 @@ export function ListHoverCard({
       if (pinnedKeyRef.current !== null) return
       const next = event.relatedTarget
       if (next instanceof Node && contentRef.current?.contains(next)) return
-      const triangle = hoveredKeyRef.current === null ? null : getSafeTriangle()
-      if (triangle && isInsideTriangle({ x: event.clientX, y: event.clientY }, ...triangle)) {
+      if (isAiming(event, { x: event.clientX, y: event.clientY }, lastMoveRef.current)) {
         window.addEventListener("pointermove", trackOutside)
+        // Armed here as well as on each move: a pointer that leaves the
+        // list and stops dead sends no move to run out the hold on.
+        holdUntilStopped(closeFromOutside)
         return
       }
       setHovered(null)

@@ -30,7 +30,7 @@ import type {
 } from "../shared/types"
 import { normalizeToolCall } from "../shared/tools"
 import type { ClientCommand } from "../shared/protocol"
-import type { RequestSecretsToolResult } from "../shared/secrets"
+import { secretRequestHeading, type RequestSecretsToolResult } from "../shared/secrets"
 import { AsyncQueue } from "./async-queue"
 import { resolveClaudeExecutable } from "./claude-executable"
 import { KannaToolRuntime, KannaToolEventFilter, type KannaToolHost } from "./kanna-tools"
@@ -227,8 +227,9 @@ function getToolRequestPreview(tool: PendingToolRequest["tool"]) {
   }
 
   if (tool.toolKind === "request_secrets") {
-    const reason = normalizePreviewText(tool.input.reason)
-    if (reason) return reason
+    // The heading alone: the sidebar row has room for a few words.
+    const title = normalizePreviewText(secretRequestHeading(tool.input).title)
+    if (title) return title
   }
 
   if (tool.toolKind === "exit_plan_mode") {

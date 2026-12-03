@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { SECRET_KEY_MAX_LENGTH, SECRET_KEY_PATTERN, SECRET_REQUEST_MAX_FIELDS, type RequestSecretsInput } from "../shared/secrets"
+import { SECRET_KEY_MAX_LENGTH, SECRET_KEY_PATTERN, SECRET_REQUEST_MAX_FIELDS, SECRET_REQUEST_TITLE_MAX_LENGTH, type RequestSecretsInput } from "../shared/secrets"
 import type { KannaToolDefinition } from "./kanna-tools"
 import { kannaCliCommand } from "./secrets"
 
@@ -14,13 +14,17 @@ import { kannaCliCommand } from "./secrets"
  */
 
 const requestSecrets = z.strictObject({
-  reason: z.string().trim().min(1).max(500)
-    .describe("Why the task needs these, in one sentence the user reads above the form."),
+  // The heading is a few words. A whole paragraph there pushed the fields
+  // down the card, so the why has its own place behind an info button.
+  title: z.string().trim().min(1).max(SECRET_REQUEST_TITLE_MAX_LENGTH, { error: `A few words, at most ${SECRET_REQUEST_TITLE_MAX_LENGTH} characters. Put the rest in reason.` })
+    .describe("The form's heading: a few words naming what you ask for, e.g. \"Cloudflare API token for kanna-site\". Not a sentence."),
+  reason: z.string().trim().max(500).optional()
+    .describe("Why the task needs these and what you'll do with them, a sentence or two. The user opens it from the heading."),
   fields: z.array(z.strictObject({
     key: z.string().max(SECRET_KEY_MAX_LENGTH).regex(SECRET_KEY_PATTERN, { error: "Keys are environment-variable names: A-Z, 0-9 and _, starting with a letter." })
       .describe("The environment variable it becomes, e.g. GOOGLE_CLIENT_SECRET."),
     label: z.string().max(80).optional().describe("What the user sees over the field. Defaults to the key."),
-    description: z.string().max(300).optional().describe("Where to find it, e.g. \"Google Cloud console > APIs & Services > Credentials\". Not whether it's optional: the form shows that."),
+    description: z.string().max(1000).optional().describe("Instructions: where to find or how to make it, e.g. \"Google Cloud console > APIs & Services > Credentials\". Shown in full from an info button on the field; write links as https:// URLs. Not whether it's optional: the form shows that."),
     secret: z.boolean().optional().describe("Default true: masked. False only for what is not sensitive, such as a client ID or a region."),
     optional: z.boolean().optional().describe("The user may leave it empty. Default false."),
   })).min(1).max(SECRET_REQUEST_MAX_FIELDS)
@@ -45,7 +49,7 @@ export const REQUEST_SECRETS_TOOL: KannaToolDefinition = {
     "",
     "Never try to print, echo, log or copy a value into a file, the chat or a commit, and don't read one back with security or secret-tool. Pass it to the program that needs it, for example: kanna secret exec STRIPE_KEY -- sh -c 'curl -u \"$STRIPE_KEY:\" https://api.stripe.com/v1/charges'.",
     "",
-    "Keys are environment-variable names, such as GOOGLE_CLIENT_ID. Ask for everything a task needs in one call. Set secret: false only for a value that is not sensitive, so the user sees what they type. Set optional when the task can go on without it. A field's description says where to find the value; don't write 'optional' or 'required' in it, since the form marks that from the optional flag.",
+    "Give the form a short title, a few words such as \"Cloudflare API token for kanna-site\", and put why you need the values and what you'll do with them in reason. Keys are environment-variable names, such as GOOGLE_CLIENT_ID. Ask for everything a task needs in one call. Set secret: false only for a value that is not sensitive, so the user sees what they type. Set optional when the task can go on without it. A field's description is its instructions, shown in full behind an info button: where to find the value or how to create it, with links as https:// URLs. Don't write 'optional' or 'required' in it, since the form marks that from the optional flag.",
   ].join("\n"),
   schema: requestSecrets,
   waitsForUser: true,

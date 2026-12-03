@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
-import { CircleAlert, Eye, EyeOff, KeyRound, Loader2, Lock, X } from "lucide-react"
-import type { RequestSecretsToolResult, SecretBackendKind, SecretFieldRequest } from "../../../shared/secrets"
+import * as PopoverPrimitive from "@radix-ui/react-popover"
+import { CircleAlert, Eye, EyeOff, Info, KeyRound, Loader2, Lock, X } from "lucide-react"
+import { secretRequestHeading, secretRequestSummary, type RequestSecretsToolResult, type SecretBackendKind, type SecretFieldRequest } from "../../../shared/secrets"
 import type { HydratedRequestSecretsToolCall } from "../../../shared/types"
 import { Button } from "../ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
 import { secretStorageNote } from "../../lib/secret-storage"
 import { cn } from "../../lib/utils"
+import { FOCUS_FALLBACK_IGNORE_ATTRIBUTE } from "../../app/chatFocusPolicy"
 import { useTranscriptRenderOptions } from "./render-context"
 
 interface Props {
@@ -16,8 +18,10 @@ interface Props {
 
 /*
  * A `request_secrets` call, drawn where the agent made it. While the turn
- * waits it is one compact form: the reason, a row per key, and a footer
- * line that says where the values go. Once answered it is one muted line of
+ * waits it is one compact form: a short title, a row per key, and a footer
+ * line that says where the values go. The longer texts, the request's
+ * reason and each field's instructions, sit behind info buttons, shown
+ * whole when opened. Once answered it is one muted line of
  * names, which is all the transcript has. The values live in this
  * component's state only while the form is open, go out once in
  * `secrets.submit`, and are dropped as soon as the server says they're saved.
@@ -35,6 +39,61 @@ const REQUIRED_ERROR = /^([A-Z][A-Z0-9_]*) is required$/
 
 function fieldLabel(field: SecretFieldRequest) {
   return field.label?.trim() || field.key
+}
+
+const ICON_BUTTON_CLASS = "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-[color,scale] duration-100 ease-out hover:text-foreground active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default disabled:opacity-60"
+
+// http(s) URLs, minus trailing punctuation that closes the sentence around them.
+const URL_PATTERN = /https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]'’]/g
+
+/** Text with its URLs as links that open in a new tab. */
+export function Linkified({ text }: { text: string }) {
+  const parts: ReactNode[] = []
+  let last = 0
+  for (const match of text.matchAll(URL_PATTERN)) {
+    const start = match.index
+    if (start > last) parts.push(text.slice(last, start))
+    parts.push(
+      <a key={start} href={match[0]} target="_blank" rel="noreferrer noopener" className="text-foreground underline underline-offset-2 hover:text-primary">
+        {match[0]}
+      </a>,
+    )
+    last = start + match[0].length
+  }
+  if (last < text.length) parts.push(text.slice(last))
+  return <>{parts}</>
+}
+
+/**
+ * An ⓘ button that opens `text` in a popover, whole and wrapped. Not the
+ * shared PopoverContent: that one hands focus to the composer on close, and
+ * here it goes back to the button, inside the form being filled.
+ */
+export function InfoPopover({ label, heading, text }: { label: string; heading?: string; text: string }) {
+  return (
+    <PopoverPrimitive.Root>
+      <PopoverPrimitive.Trigger asChild>
+        <button type="button" aria-label={label} className={ICON_BUTTON_CLASS}>
+          <Info className="size-4" aria-hidden />
+        </button>
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          side="top"
+          align="end"
+          sideOffset={4}
+          collisionPadding={8}
+          aria-label={label}
+          {...{ [FOCUS_FALLBACK_IGNORE_ATTRIBUTE]: "" }}
+          className="floating-surface z-50 w-80 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-background p-3 text-sm text-foreground shadow-lg outline-hidden"
+        >
+          {heading ? <p className="mb-1 font-mono text-[13px] text-muted-foreground break-all">{heading}</p> : null}
+          {/* Wrapped, never clipped; a long URL breaks rather than overflowing. */}
+          <p className="whitespace-pre-wrap text-pretty [overflow-wrap:anywhere]"><Linkified text={text} /></p>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  )
 }
 
 function Keys({ keys }: { keys: string[] }) {
@@ -117,10 +176,11 @@ function SecretRow({
     onEnter()
   }
 
-  // The description alone. Whether the field is required is the key's `*`;
-  // saying "Optional" here as well doubled up whenever the model's own
-  // description already said it.
-  const placeholder = description || (masked ? "Paste or type" : "Enter a value")
+  // Short and generic. The description is instructions, often a sentence
+  // or a path through a dashboard, and as a placeholder it was clipped
+  // mid-way and gone once typing began; it lives behind the ⓘ instead.
+  // Whether the field is required is the key's `*`.
+  const placeholder = label !== field.key ? label : masked ? "Paste or type" : "Enter a value"
 
   return (
     <div
@@ -155,7 +215,7 @@ function SecretRow({
           </label>
         </TooltipTrigger>
         <TooltipContent side="top" align="start" className="max-w-80 text-pretty">
-          {description ? `${label}: ${description}` : label}
+          {label === field.key ? field.key : `${label} · ${field.key}`}
         </TooltipContent>
       </Tooltip>
       <input
@@ -195,27 +255,33 @@ function SecretRow({
           masked && !revealed && value && "font-mono tracking-wider",
         )}
       />
-      {masked ? (
-        <button
-          type="button"
-          onClick={() => setRevealed((current) => !current)}
-          disabled={disabled}
-          // A toggle keeps one name; aria-pressed says whether it is on.
-          aria-label={`Show ${label}`}
-          aria-pressed={revealed}
-          aria-controls={id}
-          className="mr-1 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-[color,scale] duration-100 ease-out hover:text-foreground active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          {revealed ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
-        </button>
-      ) : null}
+      <div className="mr-1 flex shrink-0 items-center">
+        {description ? <InfoPopover label={`How to get ${label}`} heading={field.key} text={description} /> : null}
+        {masked ? (
+          <button
+            type="button"
+            onClick={() => setRevealed((current) => !current)}
+            disabled={disabled}
+            // A toggle keeps one name; aria-pressed says whether it is on.
+            aria-label={`Show ${label}`}
+            aria-pressed={revealed}
+            aria-controls={id}
+            className={ICON_BUTTON_CLASS}
+          >
+            {revealed ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
+          </button>
+        ) : null}
+      </div>
     </div>
   )
 }
 
 export function RequestSecretsMessage({ message, isWaiting }: Props) {
   const { readonly, submitSecrets, loadSecretBackend } = useTranscriptRenderOptions()
-  const { reason, fields } = message.input
+  const { fields } = message.input
+  const heading = secretRequestHeading(message.input)
+  // Heading and detail together, for the answered line's tooltip.
+  const reason = secretRequestSummary(message.input)
   const keys = fields.map((field) => field.key)
   const formId = useId()
   const [values, setValues] = useState<Record<string, string>>({})
@@ -323,11 +389,12 @@ export function RequestSecretsMessage({ message, isWaiting }: Props) {
       aria-busy={busy}
       className="@container w-full overflow-hidden rounded-2xl border border-border bg-surface"
     >
-      <div className="flex min-h-10 items-center gap-2.5 px-3.5 py-2">
+      <div className={cn("flex min-h-10 items-center gap-2.5 py-1 pl-3.5", heading.detail ? "pr-1" : "pr-3.5")}>
         <KeyRound aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <h3 id={`${formId}-title`} className="min-w-0 text-sm font-medium text-foreground text-pretty">
-          {reason || "The agent needs credentials"}
+        <h3 id={`${formId}-title`} className="min-w-0 flex-1 text-sm font-medium text-foreground text-pretty">
+          {heading.title || "The agent needs credentials"}
         </h3>
+        {heading.detail ? <InfoPopover label="Why the agent is asking" text={heading.detail} /> : null}
       </div>
       <div className="divide-y divide-border border-t border-border bg-background">
         {fields.map((field, index) => (

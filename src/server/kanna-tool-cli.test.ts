@@ -230,7 +230,7 @@ describe("calls through the gateway", () => {
         answer = resolve
       }),
     })
-    const call = cli(["request_secrets", "--reason", "Deploy", "--fields", '[{"key":"FLY_API_TOKEN"}]'], { env: env("chat-1") })
+    const call = cli(["request_secrets", "--title", "Fly deploy token", "--reason", "Deploy", "--fields", '[{"key":"FLY_API_TOKEN"}]'], { env: env("chat-1") })
     const deadline = Date.now() + 5_000
     while (!asked && Date.now() < deadline) await Bun.sleep(10)
     expect(asked).toBe(true)

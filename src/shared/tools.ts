@@ -82,6 +82,7 @@ export function normalizeToolCall(args: {
         toolName,
         toolId,
         input: {
+          ...(typeof input.title === "string" ? { title: input.title } : {}),
           reason: typeof input.reason === "string" ? input.reason : "",
           fields: Array.isArray(input.fields) ? (input.fields as SecretFieldRequest[]) : [],
         },

@@ -6,16 +6,17 @@ import { hydrateToolResult, normalizeToolCall } from "../../../shared/tools"
 import { secretStorageNote } from "../../lib/secret-storage"
 import { TooltipProvider } from "../ui/tooltip"
 import { TranscriptRenderOptionsProvider, type TranscriptRenderOptions } from "./render-context"
-import { RequestSecretsMessage } from "./RequestSecretsMessage"
+import { Linkified, RequestSecretsMessage } from "./RequestSecretsMessage"
 
-const REASON = "To create the Google OAuth app."
+const TITLE = "Google OAuth app"
+const REASON = "To create the Google OAuth app for sign-in."
 
-function call(result?: unknown): HydratedRequestSecretsToolCall {
+function call(result?: unknown, heading: Record<string, string> = { title: TITLE, reason: REASON }): HydratedRequestSecretsToolCall {
   const tool = normalizeToolCall({
     toolName: "request_secrets",
     toolId: "kanna-1",
     input: {
-      reason: REASON,
+      ...heading,
       fields: [
         { key: "GOOGLE_CLIENT_ID", label: "Client ID", secret: false },
         { key: "GOOGLE_CLIENT_SECRET", label: "Client secret", description: "Shown once, on the Credentials page" },
@@ -54,19 +55,39 @@ function text(html: string) {
 describe("RequestSecretsMessage, open", () => {
   const html = render(<RequestSecretsMessage message={call()} isWaiting />, live)
 
-  test("the reason is the title, and each field is one row: key, then the input", () => {
-    expect(html).toMatch(/<h3 [^>]*>To create the Google OAuth app\.<\/h3>/)
+  test("the title is the heading, the reason is behind an info button, and each field is one row: key, then the input", () => {
+    expect(html).toMatch(/<h3 [^>]*>Google OAuth app<\/h3><button type="button" aria-label="Why the agent is asking"/)
+    expect(text(html)).not.toContain(REASON)
     // No separate human-label line: the key is the row's label.
     expect(html).toMatch(/<label for="[^"]+-GOOGLE_CLIENT_SECRET"[^>]*><span[^>]*>GOOGLE_CLIENT_SECRET<\/span><span[^>]*>\*<\/span><\/label><input/)
     expect(text(html)).not.toContain("Client secret")
   })
 
-  test("the placeholder is the description alone, with nothing added for an optional field", () => {
-    expect(html).toContain('placeholder="Shown once, on the Credentials page"')
-    expect(html).toContain('placeholder="Optional. Who may sign in"')
-    expect(html).not.toContain("Optional ·")
-    // With no description, a neutral hint.
-    expect(html).toMatch(/id="[^"]+-GOOGLE_CLIENT_ID"[^>]*placeholder="Enter a value"/)
+  test("the placeholder is the label, never the instructions", () => {
+    expect(html).toMatch(/id="[^"]+-GOOGLE_CLIENT_SECRET"[^>]*placeholder="Client secret"/)
+    expect(html).toMatch(/id="[^"]+-GOOGLE_DOMAIN"[^>]*placeholder="Workspace domain"/)
+    expect(html).not.toContain('placeholder="Shown once')
+    // With no label, a neutral hint.
+    const bare = render(<RequestSecretsMessage message={{ ...call(), input: { title: TITLE, fields: [{ key: "FLY_TOKEN" }, { key: "FLY_REGION", secret: false }] } }} isWaiting />, live)
+    expect(bare).toMatch(/id="[^"]+-FLY_TOKEN"[^>]*placeholder="Paste or type"/)
+    expect(bare).toMatch(/id="[^"]+-FLY_REGION"[^>]*placeholder="Enter a value"/)
+  })
+
+  test("a field with instructions has a labelled info button; one without has none", () => {
+    expect(html).toContain('<button type="button" aria-label="How to get Client secret"')
+    expect(html).toContain('<button type="button" aria-label="How to get Workspace domain"')
+    expect(html).not.toContain('aria-label="How to get Client ID"')
+    // The instructions are not in the row until the button opens them.
+    expect(text(html)).not.toContain("Shown once, on the Credentials page")
+  })
+
+  test("an old request with only a reason heads with its first sentence, the rest behind the info button", () => {
+    const old = render(<RequestSecretsMessage message={call(undefined, { reason: "Deploy to Fly. The token goes to flyctl only." })} isWaiting />, live)
+    expect(old).toMatch(/<h3 [^>]*>Deploy to Fly<\/h3><button type="button" aria-label="Why the agent is asking"/)
+    expect(text(old)).not.toContain("flyctl")
+    const one = render(<RequestSecretsMessage message={call(undefined, { reason: REASON })} isWaiting />, live)
+    expect(one).toMatch(/<h3 [^>]*>To create the Google OAuth app for sign-in<\/h3><\/div>/)
+    expect(one).not.toContain("Why the agent is asking")
   })
 
   test("required fields carry a red * hidden from screen readers, and aria-required on the input", () => {
@@ -109,7 +130,7 @@ describe("RequestSecretsMessage, answered", () => {
   test("saved: one muted line of names, with the skipped ones", () => {
     const html = render(<RequestSecretsMessage message={call({ saved: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"], skipped: ["GOOGLE_DOMAIN"] })} isWaiting={false} />)
     expect(text(html)).toBe("Saved GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET · skipped GOOGLE_DOMAIN")
-    expect(html).toContain(`aria-description="${REASON}"`)
+    expect(html).toContain(`aria-description="${TITLE}. ${REASON}"`)
     expect(html).not.toContain("<input")
     expect(html).not.toContain("<form")
   })
@@ -128,6 +149,16 @@ describe("RequestSecretsMessage, answered", () => {
     const exported = render(<RequestSecretsMessage message={call()} isWaiting />, { readonly: true })
     expect(text(exported)).toBe("Asked for GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_DOMAIN")
     expect(exported).not.toContain("<input")
+  })
+})
+
+describe("Linkified", () => {
+  test("URLs become links that open apart; the sentence's punctuation stays outside", () => {
+    const html = renderToStaticMarkup(<Linkified text="Open https://dash.cloudflare.com/profile/api-tokens. Then (https://x.dev/a) and done" />)
+    expect(html).toContain('<a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer noopener"')
+    expect(html).toContain(">https://dash.cloudflare.com/profile/api-tokens</a>. Then (")
+    expect(html).toContain(">https://x.dev/a</a>) and done")
+    expect(renderToStaticMarkup(<Linkified text="Manage Account → API Tokens" />)).toBe("Manage Account → API Tokens")
   })
 })
 

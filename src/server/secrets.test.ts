@@ -81,6 +81,7 @@ async function harness(store = new MemorySecretStore()) {
 }
 
 const REQUEST = {
+  title: "Google OAuth app",
   reason: "To create the Google OAuth app for sign-in.",
   fields: [
     { key: "GOOGLE_CLIENT_ID", label: "Client ID", secret: false },
@@ -96,7 +97,8 @@ describe("request_secrets round trip", () => {
       const call = h.host.execute("request_secrets", REQUEST)
       await waitFor(() => h.coordinator.getPendingTool(h.chat.id)?.toolKind === "request_secrets")
       const pending = h.coordinator.getPendingTool(h.chat.id)!
-      expect(pending.preview).toBe(REQUEST.reason)
+      // The sidebar says the short title, not the paragraph behind it.
+      expect(pending.preview).toBe(REQUEST.title)
       expect(h.coordinator.getActiveStatuses().get(h.chat.id)).toBe("waiting_for_user")
 
       // The generic answer path can't carry values into the tool.
@@ -126,7 +128,7 @@ describe("request_secrets round trip", () => {
 
       const messages = h.eventStore.getMessages(h.chat.id)
       const callEntry = messages.find((entry) => entry.kind === "tool_call")
-      expect(callEntry).toMatchObject({ tool: { toolKind: "request_secrets", toolName: "request_secrets", input: { reason: REQUEST.reason } } })
+      expect(callEntry).toMatchObject({ tool: { toolKind: "request_secrets", toolName: "request_secrets", input: { title: REQUEST.title, reason: REQUEST.reason } } })
       const resultEntry = messages.find((entry) => entry.kind === "tool_result")
       expect(resultEntry).toMatchObject({ content: { saved: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"], skipped: ["GOOGLE_PROJECT"] } })
       // The answered card is drawn from the header: its result is not trimmed to the sidecar.
@@ -200,10 +202,13 @@ describe("request_secrets round trip", () => {
     const h = await harness()
     try {
       for (const input of [
-        { reason: "x", fields: [] },
-        { reason: "x", fields: [{ key: "lower_case" }] },
-        { reason: "x", fields: [{ key: "A" }, { key: "A" }] },
-        { reason: "", fields: [{ key: "A" }] },
+        { title: "x", fields: [] },
+        { title: "x", fields: [{ key: "lower_case" }] },
+        { title: "x", fields: [{ key: "A" }, { key: "A" }] },
+        { title: "", fields: [{ key: "A" }] },
+        // The heading is a few words; a paragraph belongs in reason.
+        { reason: "x", fields: [{ key: "A" }] },
+        { title: "x".repeat(61), fields: [{ key: "A" }] },
       ]) {
         expect(await h.host.execute("request_secrets", input)).toMatchObject({ isError: true })
       }
@@ -236,6 +241,7 @@ describe("tool descriptions", () => {
     expect(REQUEST_SECRETS_TOOL.description).toContain("kanna secret exec")
     expect(REQUEST_SECRETS_TOOL.description).toContain("never visible to you")
     expect(REQUEST_SECRETS_TOOL.description).toContain("Never try to print")
+    expect(REQUEST_SECRETS_TOOL.description).toContain("short title")
   })
 })
 

@@ -77,6 +77,12 @@ describe("RequestSecretsMessage, open", () => {
     expect(html).toContain('<button type="button" aria-label="How to get Client secret"')
     expect(html).toContain('<button type="button" aria-label="How to get Workspace domain"')
     expect(html).not.toContain('aria-label="How to get Client ID"')
+    // The eye comes before the ⓘ, so every ⓘ is the row's last control; a
+    // row without instructions keeps the slot, so the eyes line up too.
+    expect(html).toMatch(/aria-label="Show Client secret"[^]*?<\/button><button type="button" aria-label="How to get Client secret"/)
+    expect(html).toMatch(/id="[^"]+-GOOGLE_CLIENT_ID"[^>]*\/><div[^>]*><span aria-hidden="true" class="size-9 shrink-0"><\/span><\/div>/)
+    // The eye is fainter than the other controls at rest, full on hover and focus.
+    expect(html).toMatch(/class="[^"]*\btext-muted-foreground\/60\b[^"]*\bhover:text-foreground\b[^"]*\bfocus-visible:text-foreground\b[^"]*"[^>]*aria-label="Show Client secret"|aria-label="Show Client secret"[^>]*class="[^"]*\btext-muted-foreground\/60\b/)
     // The instructions are not in the row until the button opens them.
     expect(text(html)).not.toContain("Shown once, on the Credentials page")
   })

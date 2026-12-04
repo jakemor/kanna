@@ -43,6 +43,10 @@ function fieldLabel(field: SecretFieldRequest) {
 
 const ICON_BUTTON_CLASS = "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-[color,scale] duration-100 ease-out hover:text-foreground active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default disabled:opacity-60"
 
+// The eye sits back at rest, the placeholder's tone, so the row reads as
+// key and value; it comes up to full on hover or focus.
+const EYE_BUTTON_CLASS = cn(ICON_BUTTON_CLASS, "text-muted-foreground/60 focus-visible:text-foreground")
+
 // http(s) URLs, minus trailing punctuation that closes the sentence around them.
 const URL_PATTERN = /https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]'’]/g
 
@@ -147,11 +151,14 @@ function SecretRow({
   disabled,
   invalid,
   isLast,
+  infoColumn,
   onChange,
   onEnter,
   inputRef,
 }: {
   field: SecretFieldRequest
+  /** Some field in the form has instructions: every row keeps the ⓘ's slot. */
+  infoColumn: boolean
   id: string
   /** The longest key's length, so every input starts at one edge. */
   keyWidth: number
@@ -255,8 +262,9 @@ function SecretRow({
           masked && !revealed && value && "font-mono tracking-wider",
         )}
       />
+      {/* The eye, then the ⓘ, last: every row's ⓘ lines up in one column,
+          eye or not, and a row without one keeps its slot so the eyes do too. */}
       <div className="mr-1 flex shrink-0 items-center">
-        {description ? <InfoPopover label={`How to get ${label}`} heading={field.key} text={description} /> : null}
         {masked ? (
           <button
             type="button"
@@ -266,11 +274,14 @@ function SecretRow({
             aria-label={`Show ${label}`}
             aria-pressed={revealed}
             aria-controls={id}
-            className={ICON_BUTTON_CLASS}
+            className={EYE_BUTTON_CLASS}
           >
             {revealed ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
           </button>
         ) : null}
+        {description
+          ? <InfoPopover label={`How to get ${label}`} heading={field.key} text={description} />
+          : infoColumn ? <span aria-hidden className="size-9 shrink-0" /> : null}
       </div>
     </div>
   )
@@ -341,6 +352,7 @@ export function RequestSecretsMessage({ message, isWaiting }: Props) {
   ])
   const canSave = !busy && missing.length === 0
   // Room for the longest key and its `*`.
+  const infoColumn = fields.some((field) => field.description?.trim())
   const keyWidth = Math.max(...fields.map((field) => field.key.length + (field.optional ? 0 : 1)))
 
   const send = async (answer: { values: Record<string, string> } | { cancel: true }) => {
@@ -408,6 +420,7 @@ export function RequestSecretsMessage({ message, isWaiting }: Props) {
             invalid={invalidKeys.has(field.key)}
             // Return moves down the rows and saves from the last.
             isLast={index === fields.length - 1}
+            infoColumn={infoColumn}
             inputRef={(element) => { inputs.current[index] = element }}
             onChange={(value) => {
               setValues((current) => ({ ...current, [field.key]: value }))

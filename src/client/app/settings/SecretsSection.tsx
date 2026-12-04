@@ -111,7 +111,8 @@ function MaskedValueInput({
         aria-label={`Show ${label}`}
         aria-pressed={revealed}
         aria-controls={id}
-        className="mr-1 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-[color,scale] duration-100 ease-out hover:text-foreground active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        // Faint at rest, as on the request form's rows.
+        className="mr-1 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground/60 transition-[color,scale] duration-100 ease-out hover:text-foreground active:scale-[0.94] focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         {revealed ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
       </button>

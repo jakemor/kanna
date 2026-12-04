@@ -6,7 +6,7 @@ import path from "node:path"
 
 import { checkSessionArtifact } from "./session-artifacts"
 
-const CWD = "/Users/jake/Projects/kanna"
+const CWD = "/Users/me/Projects/kanna"
 
 describe("checkSessionArtifact", () => {
   const tempDirs: string[] = []

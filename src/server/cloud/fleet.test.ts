@@ -5,13 +5,13 @@ import { createFleetCache } from "./fleet"
 const IDENTITY = {
   controlUrl: "http://cp/api/cloud",
   machineToken: "machine-token",
-  subdomain: "jake-mbp",
+  subdomain: "my-mac",
 } as CloudIdentity
 
 const MACHINE = {
-  subdomain: "jake-studio",
+  subdomain: "my-studio",
   name: "Studio",
-  appOrigin: "https://jake-studio.kanna.sh",
+  appOrigin: "https://my-studio.kanna.sh",
   online: true,
   lastSeenAt: 1,
 }
@@ -24,11 +24,11 @@ describe("createFleetCache", () => {
       now: () => clock,
       fetchImpl: (async (url: string, init: RequestInit) => {
         calls.push({ url, auth: new Headers(init.headers).get("authorization") })
-        return Response.json({ self: "jake-mbp", machines: [MACHINE] })
+        return Response.json({ self: "my-mac", machines: [MACHINE] })
       }) as unknown as typeof fetch,
     })
 
-    expect(await fleet.get(IDENTITY)).toEqual({ self: "jake-mbp", machines: [MACHINE] })
+    expect(await fleet.get(IDENTITY)).toEqual({ self: "my-mac", machines: [MACHINE] })
     await fleet.get(IDENTITY)
     expect(calls).toEqual([{ url: "http://cp/api/cloud/fleet", auth: "Bearer machine-token" }])
 
@@ -42,6 +42,6 @@ describe("createFleetCache", () => {
       fetchImpl: (async () => new Response("nope", { status: 500 })) as unknown as typeof fetch,
     })
     expect(await fleet.get(null)).toEqual({ self: null, machines: [] })
-    expect(await fleet.get(IDENTITY)).toEqual({ self: "jake-mbp", machines: [] })
+    expect(await fleet.get(IDENTITY)).toEqual({ self: "my-mac", machines: [] })
   })
 })

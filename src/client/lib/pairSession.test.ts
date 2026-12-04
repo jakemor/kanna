@@ -38,11 +38,11 @@ describe("pair session client", () => {
 
   test("a paired machine reports its hosted URL", async () => {
     const { fetchImpl } = recordingFetch(() =>
-      jsonResponse({ status: "paired", appOrigin: "https://jakemor-mbp.kanna.sh" })
+      jsonResponse({ status: "paired", appOrigin: "https://my-mac.kanna.sh" })
     )
     expect(await fetchPairSession(fetchImpl)).toEqual({
       status: "paired",
-      appOrigin: "https://jakemor-mbp.kanna.sh",
+      appOrigin: "https://my-mac.kanna.sh",
     })
   })
 
@@ -68,7 +68,7 @@ describe("pair session client", () => {
 
   test("displayClaimUrl strips the scheme and any trailing slash", () => {
     expect(displayClaimUrl("https://kanna.sh/machine?pair=ABC123")).toBe("kanna.sh/machine?pair=ABC123")
-    expect(displayClaimUrl("https://jakemor-mbp.kanna.sh")).toBe("jakemor-mbp.kanna.sh")
+    expect(displayClaimUrl("https://my-mac.kanna.sh")).toBe("my-mac.kanna.sh")
     expect(displayClaimUrl("http://localhost:3210/")).toBe("localhost:3210")
   })
 })

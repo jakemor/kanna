@@ -26,9 +26,9 @@ export interface CloudIdentity {
   machineToken: string
   /** Shared secret the proxy sends on every forwarded request. */
   proxySecret: string
-  /** e.g. "jakemor-mbp" */
+  /** e.g. "my-mac" */
   subdomain: string
-  /** e.g. "https://jakemor-mbp.kanna.sh" */
+  /** e.g. "https://my-mac.kanna.sh" */
   appOrigin: string
   /** Connector credential for this machine's named Cloudflare tunnel. Empty in direct mode. */
   tunnelToken: string

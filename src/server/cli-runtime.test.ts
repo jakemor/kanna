@@ -123,8 +123,8 @@ const CLOUD_IDENTITY = {
   controlUrl: "https://kanna.sh/api/cloud",
   machineToken: "machine-token",
   proxySecret: "proxy-secret",
-  subdomain: "jakemor-mbp",
-  appOrigin: "https://jakemor-mbp.kanna.sh",
+  subdomain: "my-mac",
+  appOrigin: "https://my-mac.kanna.sh",
   tunnelToken: "connector-token",
   tunnelHost: "tun-m1.kanna.sh",
   enabled: true,
@@ -785,7 +785,7 @@ describe("runCli cloud", () => {
     expect(serverOptions.trustProxy).toBe(true)
     expect(serverOptions.cloud).toBe(fake.runtime)
     expect(fake.calls.starts).toEqual([{ localUrl: "http://localhost:3210" }])
-    expect(calls.log.some((line) => line.includes("cloud: waiting for https://jakemor-mbp.kanna.sh"))).toBe(true)
+    expect(calls.log.some((line) => line.includes("cloud: waiting for https://my-mac.kanna.sh"))).toBe(true)
 
     if (result.kind === "started") {
       await result.stop()
@@ -910,7 +910,7 @@ describe("runCli single-instance guard + hosted open", () => {
     const result = await runCli([], deps)
 
     expect(result).toEqual({ kind: "exited", code: 0 })
-    expect(calls.openUrl).toEqual(["https://jakemor-mbp.kanna.sh"])
+    expect(calls.openUrl).toEqual(["https://my-mac.kanna.sh"])
   })
 
   test("existing instance + --no-open → no browser", async () => {
@@ -939,10 +939,10 @@ describe("runCli single-instance guard + hosted open", () => {
     // No local open while the tunnel is connecting…
     expect(calls.openUrl).toEqual([])
     capturedOnTunnelUp?.("started")
-    expect(calls.openUrl).toEqual(["https://jakemor-mbp.kanna.sh"])
+    expect(calls.openUrl).toEqual(["https://my-mac.kanna.sh"])
     // …and recoveries never re-open the browser.
     capturedOnTunnelUp?.("recovered")
-    expect(calls.openUrl).toEqual(["https://jakemor-mbp.kanna.sh"])
+    expect(calls.openUrl).toEqual(["https://my-mac.kanna.sh"])
 
     if (result.kind === "started") await result.stop()
   })

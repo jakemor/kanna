@@ -17,7 +17,7 @@ const entry: ChatBranchHistoryEntry = {
 
 const details: ChatCommitDetails = {
   sha: entry.sha,
-  authorEmail: "jake@example.com",
+  authorEmail: "user@example.com",
   committerName: "GitHub",
   parentCount: 2,
   files: [

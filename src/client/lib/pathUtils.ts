@@ -92,8 +92,8 @@ export function parseLocalFileLink(target: string | undefined | null): ParsedLoc
 
 /**
  * Contract the home directory prefix to "~" for display.
- * e.g., "/Users/jake/Projects/my-app" → "~/Projects/my-app"
- * e.g., "/home/jake" → "/home/jake" (home root stays expanded — "~" is uninformative)
+ * e.g., "/Users/me/Projects/my-app" → "~/Projects/my-app"
+ * e.g., "/home/me" → "/home/me" (home root stays expanded — "~" is uninformative)
  */
 export function formatPathWithTilde(path: string) {
   const homeMatch = path.match(/^\/(?:Users|home)\/[^/]+(?=\/|$)/)
@@ -134,7 +134,7 @@ export function shouldOpenLocalFileLinkInEditor(filePath: string) {
 /**
  * Strip workspace prefix for display.
  * e.g., "/home/user/workspace/src/foo.ts" → "src/foo.ts"
- * e.g., "/Users/jake/Projects/my-app/src/foo.ts" → "src/foo.ts" (when localPath is set)
+ * e.g., "/Users/me/Projects/my-app/src/foo.ts" → "src/foo.ts" (when localPath is set)
  */
 export function stripWorkspacePath(path: string | undefined, localPath: string | undefined | null): string {
   if (!path) return ""

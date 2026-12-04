@@ -15,8 +15,8 @@ function fakeFetch(handler: (url: string, init: RequestInit) => Response) {
 const PAIR_RESPONSE = {
   machineToken: "mt",
   proxySecret: "ps",
-  subdomain: "jakemor-mbp",
-  appOrigin: "https://jakemor-mbp.kanna.sh",
+  subdomain: "my-mac",
+  appOrigin: "https://my-mac.kanna.sh",
   tunnelToken: "connector-token",
   tunnelHost: "tun-m1.kanna.sh",
 }
@@ -34,12 +34,12 @@ describe("cloud api client", () => {
     const { fetchImpl, calls } = fakeFetch(() => Response.json(PAIR_RESPONSE))
     const client = createCloudApiClient({ fetchImpl, controlUrl: "http://cp/api/cloud" })
 
-    const result = await client.pair("ABC123", "Jake's MBP")
+    const result = await client.pair("ABC123", "My MBP")
     expect(result).toEqual(PAIR_RESPONSE)
     expect(calls[0].url).toBe("http://cp/api/cloud/pair")
     expect(JSON.parse(String(calls[0].init.body))).toEqual({
       pairingCode: "ABC123",
-      machineName: "Jake's MBP",
+      machineName: "My MBP",
     })
   })
 

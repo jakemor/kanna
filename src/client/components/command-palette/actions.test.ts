@@ -31,7 +31,7 @@ function makeSidebarData(): SidebarData {
         groupKey: "project-a",
         title: "Kanna",
         realTitle: "Kanna",
-        localPath: "/Users/jake/Projects/kanna",
+        localPath: "/Users/me/Projects/kanna",
         chats: [
           makeChatRow({ chatId: "chat-1", title: "Fix websocket reconnect", lastMessageAt: 300 }),
           makeChatRow({ chatId: "chat-2", title: "Command palette design", lastMessageAt: 900 }),
@@ -47,7 +47,7 @@ function makeSidebarData(): SidebarData {
         groupKey: "project-b",
         title: "Superwall",
         realTitle: "Superwall",
-        localPath: "/Users/jake/Projects/superwall",
+        localPath: "/Users/me/Projects/superwall",
         chats: [
           makeChatRow({ chatId: "chat-4", title: "Paywall experiments", lastMessageAt: 600 }),
         ],

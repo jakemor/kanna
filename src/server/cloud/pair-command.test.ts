@@ -8,8 +8,8 @@ import { runPairCommand, type PairCommandDeps } from "./pair-command"
 const PAIR_RESPONSE: CloudPairResponse = {
   machineToken: "mt",
   proxySecret: "ps",
-  subdomain: "jakemor-mbp",
-  appOrigin: "https://jakemor-mbp.kanna.sh",
+  subdomain: "my-mac",
+  appOrigin: "https://my-mac.kanna.sh",
   tunnelToken: "new-connector-token",
   tunnelHost: "tun-new.kanna.sh",
 }
@@ -18,8 +18,8 @@ const IDENTITY: CloudIdentity = {
   controlUrl: "https://kanna.sh/api/cloud",
   machineToken: "old-token",
   proxySecret: "old-proxy",
-  subdomain: "jakemor-old",
-  appOrigin: "https://jakemor-old.kanna.sh",
+  subdomain: "my-old-mac",
+  appOrigin: "https://my-old-mac.kanna.sh",
   tunnelToken: "connector-token",
   tunnelHost: "tun-m1.kanna.sh",
   enabled: true,
@@ -74,7 +74,7 @@ function createHarness(overrides: {
       return true
     },
     createApiClient: () => client,
-    getMachineName: () => "Jake's MBP",
+    getMachineName: () => "My MBP",
     confirm: async () => overrides.confirm ?? true,
   }
 
@@ -88,20 +88,20 @@ describe("kanna pair", () => {
     const code = await runPairCommand({ action: "pair", pairingCode: "ABC123" }, deps)
 
     expect(code).toBe(0)
-    expect(calls.pair).toEqual([{ code: "ABC123", name: "Jake's MBP" }])
+    expect(calls.pair).toEqual([{ code: "ABC123", name: "My MBP" }])
     expect(calls.written).toEqual([
       {
         controlUrl: "https://kanna.sh/api/cloud",
         machineToken: "mt",
         proxySecret: "ps",
-        subdomain: "jakemor-mbp",
-        appOrigin: "https://jakemor-mbp.kanna.sh",
+        subdomain: "my-mac",
+        appOrigin: "https://my-mac.kanna.sh",
         tunnelToken: "new-connector-token",
         tunnelHost: "tun-new.kanna.sh",
         enabled: true,
       },
     ])
-    expect(calls.log.some((line) => line.includes("https://jakemor-mbp.kanna.sh"))).toBe(true)
+    expect(calls.log.some((line) => line.includes("https://my-mac.kanna.sh"))).toBe(true)
   })
 
   test("pairing over a stale/outdated cloud.json stays silent about it", async () => {
@@ -165,12 +165,12 @@ describe("kanna pair", () => {
     deps.renderQr = (url) => `[qr:${url}]`
     deps.sleep = async () => {
       // The browser half completes while the command is waiting.
-      settled = { status: "paired", appOrigin: "https://jakemor-mbp.kanna.sh" }
+      settled = { status: "paired", appOrigin: "https://my-mac.kanna.sh" }
     }
     deps.createPairSession = (sessionDeps) => ({
       start: async () => {
         // The manager writes credentials through onPaired, as the real one does.
-        void sessionDeps.onPaired({ ...IDENTITY, appOrigin: "https://jakemor-mbp.kanna.sh" })
+        void sessionDeps.onPaired({ ...IDENTITY, appOrigin: "https://my-mac.kanna.sh" })
         return settled
       },
       status: () => settled,
@@ -205,7 +205,7 @@ describe("kanna pair", () => {
   test("status reports paired/enabled state", async () => {
     const paired = createHarness({ identity: IDENTITY })
     expect(await runPairCommand({ action: "status", pairingCode: null }, paired.deps)).toBe(0)
-    expect(paired.calls.log.some((line) => line.includes("https://jakemor-old.kanna.sh"))).toBe(true)
+    expect(paired.calls.log.some((line) => line.includes("https://my-old-mac.kanna.sh"))).toBe(true)
 
     const unpaired = createHarness()
     expect(await runPairCommand({ action: "status", pairingCode: null }, unpaired.deps)).toBe(0)

@@ -10,9 +10,9 @@ describe("local http servers", () => {
   test("parses listening tcp ports from lsof output", () => {
     const output = `
 COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
-node    12345 jake   23u  IPv4 123456      0t0  TCP *:5174 (LISTEN)
-bun     12346 jake   23u  IPv4 123457      0t0  TCP localhost:3210 (LISTEN)
-other   12347 jake   23u  IPv4 123458      0t0  TCP 127.0.0.1:8080 (LISTEN)
+node    12345 me     23u  IPv4 123456      0t0  TCP *:5174 (LISTEN)
+bun     12346 me     23u  IPv4 123457      0t0  TCP localhost:3210 (LISTEN)
+other   12347 me     23u  IPv4 123458      0t0  TCP 127.0.0.1:8080 (LISTEN)
     `
 
     expect(parseLsofListeningEntries(output).map((entry) => entry.port)).toEqual([3210, 5174, 8080])
@@ -27,7 +27,7 @@ other   12347 jake   23u  IPv4 123458      0t0  TCP 127.0.0.1:8080 (LISTEN)
     const output = [
       "p8418",
       "fcwd",
-      "n/Users/jake/app",
+      "n/Users/me/app",
       "p9562",
       "fcwd",
       "p15565",
@@ -37,7 +37,7 @@ other   12347 jake   23u  IPv4 123458      0t0  TCP 127.0.0.1:8080 (LISTEN)
     ].join("\n")
 
     expect(parseLsofCwdOutput(output)).toEqual(new Map([
-      [8418, "/Users/jake/app"],
+      [8418, "/Users/me/app"],
       [15565, "/tmp/other project"],
     ]))
     expect(parseLsofCwdOutput(output).has(9562)).toBe(false)

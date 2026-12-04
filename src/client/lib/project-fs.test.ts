@@ -20,7 +20,7 @@ describe("classifyBrowserInput", () => {
   })
 
   test("detects path jumps, which win over repo shorthand", () => {
-    expect(classifyBrowserInput("/Users/jake/Projects")).toBe("path")
+    expect(classifyBrowserInput("/Users/me/Projects")).toBe("path")
     expect(classifyBrowserInput("~")).toBe("path")
     expect(classifyBrowserInput("~/Projects")).toBe("path")
     expect(classifyBrowserInput("C:\\Projects")).toBe("path")
@@ -46,8 +46,8 @@ describe("resolveCloneDestination", () => {
   })
 
   test("falls back to owner-repo when the repo name is taken", () => {
-    const dest = resolveCloneDestination("/home/jake/Projects", repo)
-    expect(dest.fallbackPath).toBe("/home/jake/Projects/jakemor-kanna")
+    const dest = resolveCloneDestination("/home/me/Projects", repo)
+    expect(dest.fallbackPath).toBe("/home/me/Projects/jakemor-kanna")
   })
 })
 
@@ -81,13 +81,13 @@ describe("filterDirEntries", () => {
 
 describe("abbreviateHomePath", () => {
   test("abbreviates the home directory to ~", () => {
-    expect(abbreviateHomePath("/Users/jake", "/Users/jake")).toBe("~")
-    expect(abbreviateHomePath("/Users/jake/Projects", "/Users/jake")).toBe("~/Projects")
+    expect(abbreviateHomePath("/Users/me", "/Users/me")).toBe("~")
+    expect(abbreviateHomePath("/Users/me/Projects", "/Users/me")).toBe("~/Projects")
   })
 
   test("leaves non-home paths alone", () => {
-    expect(abbreviateHomePath("/var/tmp", "/Users/jake")).toBe("/var/tmp")
-    expect(abbreviateHomePath("/Users/jakester", "/Users/jake")).toBe("/Users/jakester")
+    expect(abbreviateHomePath("/var/tmp", "/Users/me")).toBe("/var/tmp")
+    expect(abbreviateHomePath("/Users/meadow", "/Users/me")).toBe("/Users/meadow")
   })
 })
 
@@ -182,11 +182,11 @@ describe("pathBasename", () => {
 
 describe("joinDirPath", () => {
   test("joins posix paths", () => {
-    expect(joinDirPath("/Users/jake", "Projects")).toBe("/Users/jake/Projects")
+    expect(joinDirPath("/Users/me", "Projects")).toBe("/Users/me/Projects")
     expect(joinDirPath("/", "usr")).toBe("/usr")
   })
 
   test("joins windows paths", () => {
-    expect(joinDirPath("C:\\Users\\jake", "Projects")).toBe("C:\\Users\\jake\\Projects")
+    expect(joinDirPath("C:\\Users\\me", "Projects")).toBe("C:\\Users\\me\\Projects")
   })
 })

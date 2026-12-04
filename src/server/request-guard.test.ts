@@ -19,8 +19,8 @@ function request(url: string, init: { method?: string; headers?: Record<string, 
   return new Request(url, { method: init.method ?? "GET", headers: { host: new URL(url).host, ...init.headers } })
 }
 
-const loopbackOnly = createHostAllowlist({ bindHost: "127.0.0.1", machineNames: ["jakes-mbp", "jakes-mbp.local"] })
-const lan = createHostAllowlist({ bindHost: "0.0.0.0", machineNames: machineHostNames("Jakes-MBP.local", "Jakes-MacBook-Pro") })
+const loopbackOnly = createHostAllowlist({ bindHost: "127.0.0.1", machineNames: ["my-mbp", "my-mbp.local"] })
+const lan = createHostAllowlist({ bindHost: "0.0.0.0", machineNames: machineHostNames("My-MBP.local", "My-MacBook-Pro") })
 
 function local(overrides: Partial<RequestGuardContext> = {}): RequestGuardContext {
   return { requestClass: "local", hosts: loopbackOnly, ...overrides }
@@ -74,26 +74,26 @@ describe("createHostAllowlist", () => {
   })
 
   test("the machine's own names only when it listens beyond loopback", () => {
-    expect(lan.allows("jakes-mbp.local")).toBe(true)
-    expect(lan.allows("jakes-mbp")).toBe(true)
-    expect(lan.allows("jakes-macbook-pro.local")).toBe(true)
-    expect(lan.allows("jakes-macbook-pro")).toBe(true)
+    expect(lan.allows("my-mbp.local")).toBe(true)
+    expect(lan.allows("my-mbp")).toBe(true)
+    expect(lan.allows("my-macbook-pro.local")).toBe(true)
+    expect(lan.allows("my-macbook-pro")).toBe(true)
     // Nothing reaches a loopback-only server by them.
-    expect(loopbackOnly.allows("jakes-mbp.local")).toBe(false)
-    expect(loopbackOnly.allows("jakes-mbp")).toBe(false)
+    expect(loopbackOnly.allows("my-mbp.local")).toBe(false)
+    expect(loopbackOnly.allows("my-mbp")).toBe(false)
   })
 
   test("the machine's tailnet name is recognized under --remote, and nobody else's", () => {
-    expect(lan.allows("jakes-mbp.tail1234.ts.net")).toBe(true)
-    expect(lan.allows("jakes-macbook-pro.tailnet-name.ts.net")).toBe(true)
+    expect(lan.allows("my-mbp.tail1234.ts.net")).toBe(true)
+    expect(lan.allows("my-macbook-pro.tailnet-name.ts.net")).toBe(true)
     // Another machine's name, another domain, or a deeper one.
     expect(lan.allows("someone-else.tail1234.ts.net")).toBe(false)
-    expect(lan.allows("jakes-mbp.tail1234.ts.net.evil.example")).toBe(false)
-    expect(lan.allows("jakes-mbp.evil.example")).toBe(false)
-    expect(lan.allows("jakes-mbp.a.b.ts.net")).toBe(false)
-    expect(lan.allows("jakes-mbp.ts.net")).toBe(false)
+    expect(lan.allows("my-mbp.tail1234.ts.net.evil.example")).toBe(false)
+    expect(lan.allows("my-mbp.evil.example")).toBe(false)
+    expect(lan.allows("my-mbp.a.b.ts.net")).toBe(false)
+    expect(lan.allows("my-mbp.ts.net")).toBe(false)
     // A loopback-only server is reached by it only through a proxy, which is the user's to name.
-    expect(loopbackOnly.allows("jakes-mbp.tail1234.ts.net")).toBe(false)
+    expect(loopbackOnly.allows("my-mbp.tail1234.ts.net")).toBe(false)
   })
 
   test("--host by name is a name the server answers to", () => {
@@ -126,7 +126,7 @@ describe("normalizeAllowedHost", () => {
 
 describe("machineHostNames", () => {
   test("the hostname, its first label and its Bonjour form", () => {
-    expect(machineHostNames("Jakes-MBP.local").sort()).toEqual(["jakes-mbp", "jakes-mbp.local"])
+    expect(machineHostNames("My-MBP.local").sort()).toEqual(["my-mbp", "my-mbp.local"])
     expect(machineHostNames("devbox.corp.example.com", null).sort()).toEqual(["devbox", "devbox.corp.example.com", "devbox.local"])
     expect(machineHostNames("", null)).toEqual([])
   })
@@ -162,8 +162,8 @@ describe("checkRequest: Host", () => {
   })
 
   test("the machine's .local name passes under --remote", () => {
-    expect(checkRequest(request("http://jakes-mbp.local:3210/"), local({ hosts: lan }))).toBeNull()
-    expect(checkRequest(request("http://jakes-mbp.local:3210/"), local())).toEqual({ kind: "host", host: "jakes-mbp.local" })
+    expect(checkRequest(request("http://my-mbp.local:3210/"), local({ hosts: lan }))).toBeNull()
+    expect(checkRequest(request("http://my-mbp.local:3210/"), local())).toEqual({ kind: "host", host: "my-mbp.local" })
   })
 
   test("a request with no Host is refused", () => {

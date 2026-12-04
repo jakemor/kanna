@@ -4,16 +4,16 @@ import { findCurrentMachine, useConnectionStore } from "./connectionStore"
 
 const MACHINES: CloudMachineSummary[] = [
   {
-    subdomain: "jakemor-mbp",
-    name: "Jake's MBP",
-    appOrigin: "https://jakemor-mbp.kanna.sh",
+    subdomain: "my-mac",
+    name: "My MBP",
+    appOrigin: "https://my-mac.kanna.sh",
     online: true,
     lastSeenAt: 1,
   },
   {
-    subdomain: "jakemor-studio",
+    subdomain: "my-studio",
     name: "Studio",
-    appOrigin: "https://jakemor-studio.kanna.sh",
+    appOrigin: "https://my-studio.kanna.sh",
     online: false,
     lastSeenAt: null,
   },
@@ -38,14 +38,14 @@ beforeEach(() => {
 
 describe("connectionStore.setMacAppFleet", () => {
   test("the app's list wins over the page's own detection", async () => {
-    useConnectionStore.getState().setMacAppFleet({ machines: MACHINES, thisMachine: "jakemor-mbp", showing: "jakemor-studio" })
+    useConnectionStore.getState().setMacAppFleet({ machines: MACHINES, thisMachine: "my-mac", showing: "my-studio" })
     const fetchImpl = (async () => jsonResponse({ error: "Not found" }, 404)) as unknown as typeof fetch
     await useConnectionStore.getState().load(fetchImpl)
     const state = useConnectionStore.getState()
     expect(state.mode).toBe("cloud")
     expect(state.machines).toEqual(MACHINES)
-    expect(state.thisMachine).toBe("jakemor-mbp")
-    expect(state.showingMachine).toBe("jakemor-studio")
+    expect(state.thisMachine).toBe("my-mac")
+    expect(state.showingMachine).toBe("my-studio")
   })
 
   test("null after a list (signed out) goes back to detection", () => {
@@ -75,14 +75,14 @@ describe("connectionStore.load", () => {
   test("on localhost, a paired machine's own Fleet → cloud mode naming itself", async () => {
     const fetchImpl = (async (url: string) =>
       url === "/api/cloud/fleet"
-        ? jsonResponse({ self: "jakemor-mbp", machines: MACHINES })
+        ? jsonResponse({ self: "my-mac", machines: MACHINES })
         : jsonResponse({ error: "Not found" }, 404)) as unknown as typeof fetch
     await useConnectionStore.getState().load(fetchImpl)
     const state = useConnectionStore.getState()
     expect(state.mode).toBe("cloud")
     expect(state.machines).toEqual(MACHINES)
-    expect(state.thisMachine).toBe("jakemor-mbp")
-    expect(state.showingMachine).toBe("jakemor-mbp")
+    expect(state.thisMachine).toBe("my-mac")
+    expect(state.showingMachine).toBe("my-mac")
   })
 
   test("an unpaired machine's empty Fleet → local mode", async () => {
@@ -118,8 +118,8 @@ describe("connectionStore.load", () => {
 
 describe("findCurrentMachine", () => {
   test("matches by hostname", () => {
-    expect(findCurrentMachine(MACHINES, "jakemor-mbp.kanna.sh")?.subdomain).toBe("jakemor-mbp")
-    expect(findCurrentMachine(MACHINES, "JAKEMOR-STUDIO.kanna.sh:443")?.subdomain).toBe("jakemor-studio")
+    expect(findCurrentMachine(MACHINES, "my-mac.kanna.sh")?.subdomain).toBe("my-mac")
+    expect(findCurrentMachine(MACHINES, "MY-STUDIO.kanna.sh:443")?.subdomain).toBe("my-studio")
     expect(findCurrentMachine(MACHINES, "localhost:3210")).toBeNull()
   })
 })

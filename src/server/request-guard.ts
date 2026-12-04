@@ -138,7 +138,7 @@ export function createHostAllowlist(options: HostAllowlistOptions): HostAllowlis
 
 /**
  * The names a machine goes by on its network, from its hostname:
- * `Jakes-MacBook-Pro.local` is also reached as `jakes-macbook-pro` (a
+ * `My-MacBook-Pro.local` is also reached as `my-macbook-pro` (a
  * tailnet's short name, a router's DNS) and the Bonjour name may differ from
  * the hostname a DHCP server handed out.
  */

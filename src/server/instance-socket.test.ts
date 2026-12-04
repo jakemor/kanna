@@ -126,10 +126,10 @@ describe("the instance lock", () => {
 
 describe("instanceSocketPath", () => {
   test("sits in the data root, or the temp dir for a long home folder", () => {
-    expect(instanceSocketPath("/Users/jake", "darwin")).toMatch(/^\/Users\/jake\/\.kanna(-dev)?\/kanna\.sock$/)
+    expect(instanceSocketPath("/Users/me", "darwin")).toMatch(/^\/Users\/me\/\.kanna(-dev)?\/kanna\.sock$/)
     const long = `/Users/${"x".repeat(120)}`
     expect(instanceSocketPath(long, "darwin")).toMatch(/kanna-[0-9a-f]{16}\.sock$/)
-    expect(instanceSocketPath("/Users/jake", "win32")).toMatch(/^\\\\\.\\pipe\\kanna-[0-9a-f]{16}$/)
+    expect(instanceSocketPath("/Users/me", "win32")).toMatch(/^\\\\\.\\pipe\\kanna-[0-9a-f]{16}$/)
   })
 })
 

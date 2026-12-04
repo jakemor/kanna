@@ -10,8 +10,8 @@ const CONTROL_URL = "https://kanna.sh/api/cloud"
 const PAIRING = {
   machineToken: "machine-token",
   proxySecret: "proxy-secret",
-  subdomain: "jakemor-mbp",
-  appOrigin: "https://jakemor-mbp.kanna.sh",
+  subdomain: "my-mac",
+  appOrigin: "https://my-mac.kanna.sh",
   tunnelToken: "connector-token",
   tunnelHost: "tun-m1.kanna.sh",
 }
@@ -78,7 +78,7 @@ function createManager(
 ) {
   const paired: CloudIdentity[] = []
   const manager = createPairSessionManager({
-    machineName: "Jake's MBP",
+    machineName: "My MBP",
     createApiClient: () => api.client,
     now: overrides.now ?? (() => NOW),
     sleep: yieldTick,

@@ -17,13 +17,13 @@ describe("abbreviatePathHead", () => {
 
 describe("formatPathWithTilde", () => {
   test("contracts a home subpath to ~", () => {
-    expect(formatPathWithTilde("/Users/jake/Projects/kanna")).toBe("~/Projects/kanna")
-    expect(formatPathWithTilde("/home/jake/x")).toBe("~/x")
+    expect(formatPathWithTilde("/Users/me/Projects/kanna")).toBe("~/Projects/kanna")
+    expect(formatPathWithTilde("/home/me/x")).toBe("~/x")
   })
 
   test("expands the home root instead of showing ~", () => {
-    expect(formatPathWithTilde("/Users/jake")).toBe("/Users/jake")
-    expect(formatPathWithTilde("/home/jake")).toBe("/home/jake")
+    expect(formatPathWithTilde("/Users/me")).toBe("/Users/me")
+    expect(formatPathWithTilde("/home/me")).toBe("/home/me")
   })
 
   test("leaves non-home paths unchanged", () => {
@@ -33,30 +33,30 @@ describe("formatPathWithTilde", () => {
 
 describe("parseLocalFileLink", () => {
   test("parses an absolute file path with a line fragment", () => {
-    expect(parseLocalFileLink("/Users/jake/Projects/kanna/src/app.ts#L12")).toEqual({
-      path: "/Users/jake/Projects/kanna/src/app.ts",
+    expect(parseLocalFileLink("/Users/me/Projects/kanna/src/app.ts#L12")).toEqual({
+      path: "/Users/me/Projects/kanna/src/app.ts",
       line: 12,
       column: undefined,
     })
   })
 
   test("parses an absolute file path without a fragment", () => {
-    expect(parseLocalFileLink("/Users/jake/Projects/kanna/src/app.ts")).toEqual({
-      path: "/Users/jake/Projects/kanna/src/app.ts",
+    expect(parseLocalFileLink("/Users/me/Projects/kanna/src/app.ts")).toEqual({
+      path: "/Users/me/Projects/kanna/src/app.ts",
     })
   })
 
   test("parses an absolute file path with a line suffix", () => {
-    expect(parseLocalFileLink("/Users/jake/Kanna/superwall-agent/scripts/e2b-proxy.mjs:1")).toEqual({
-      path: "/Users/jake/Kanna/superwall-agent/scripts/e2b-proxy.mjs",
+    expect(parseLocalFileLink("/Users/me/Kanna/superwall-agent/scripts/e2b-proxy.mjs:1")).toEqual({
+      path: "/Users/me/Kanna/superwall-agent/scripts/e2b-proxy.mjs",
       line: 1,
       column: undefined,
     })
   })
 
   test("parses an absolute file path with line and column suffixes", () => {
-    expect(parseLocalFileLink("/Users/jake/Kanna/superwall-agent/scripts/e2b-proxy.mjs:1:2")).toEqual({
-      path: "/Users/jake/Kanna/superwall-agent/scripts/e2b-proxy.mjs",
+    expect(parseLocalFileLink("/Users/me/Kanna/superwall-agent/scripts/e2b-proxy.mjs:1:2")).toEqual({
+      path: "/Users/me/Kanna/superwall-agent/scripts/e2b-proxy.mjs",
       line: 1,
       column: 2,
     })
@@ -74,8 +74,8 @@ describe("parseLocalFileLink", () => {
     })
 
     try {
-      expect(parseLocalFileLink("http://localhost:9000/Users/jake/Kanna/superwall-agent/scripts/e2b-proxy.mjs:1")).toEqual({
-        path: "/Users/jake/Kanna/superwall-agent/scripts/e2b-proxy.mjs",
+      expect(parseLocalFileLink("http://localhost:9000/Users/me/Kanna/superwall-agent/scripts/e2b-proxy.mjs:1")).toEqual({
+        path: "/Users/me/Kanna/superwall-agent/scripts/e2b-proxy.mjs",
         line: 1,
         column: undefined,
       })
@@ -94,16 +94,16 @@ describe("parseLocalFileLink", () => {
 
 describe("shouldOpenLocalFileLinkInEditor", () => {
   test("opens source, markdown, and text files in the editor", () => {
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/src/app.ts")).toBe(true)
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/README.md")).toBe(true)
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/notes.txt")).toBe(true)
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/.gitignore")).toBe(true)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/src/app.ts")).toBe(true)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/README.md")).toBe(true)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/notes.txt")).toBe(true)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/.gitignore")).toBe(true)
   })
 
   test("opens media and document files in the default app", () => {
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/shot.png")).toBe(false)
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/movie.mp4")).toBe(false)
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/report.docx")).toBe(false)
-    expect(shouldOpenLocalFileLinkInEditor("/Users/jake/Projects/kanna/archive.zip")).toBe(false)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/shot.png")).toBe(false)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/movie.mp4")).toBe(false)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/report.docx")).toBe(false)
+    expect(shouldOpenLocalFileLinkInEditor("/Users/me/Projects/kanna/archive.zip")).toBe(false)
   })
 })

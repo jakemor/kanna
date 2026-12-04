@@ -54,20 +54,20 @@ describe("classifyCloudRequest", () => {
 
 describe("isAllowedCloudWsUpgrade", () => {
   const context = {
-    appOrigin: "https://jakemor-mbp.kanna.sh",
+    appOrigin: "https://my-mac.kanna.sh",
     validateToken: (token: string) => token === "live-token",
   }
 
   test("valid token + app origin → allowed", () => {
     const req = request("http://x.trycloudflare.com/ws?token=live-token", {
-      origin: "https://jakemor-mbp.kanna.sh",
+      origin: "https://my-mac.kanna.sh",
     })
     expect(isAllowedCloudWsUpgrade(req, context)).toBe(true)
   })
 
   test("origin comparison is case-insensitive on the host", () => {
     const req = request("http://x.trycloudflare.com/ws?token=live-token", {
-      origin: "https://JAKEMOR-MBP.kanna.sh",
+      origin: "https://MY-MAC.kanna.sh",
     })
     expect(isAllowedCloudWsUpgrade(req, context)).toBe(true)
   })

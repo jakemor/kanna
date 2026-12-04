@@ -339,7 +339,7 @@ export function GeneralSection({
   }
 
   const customEditorPreview = editorCommandDraft
-    .replaceAll("{path}", "/Users/jake/Projects/kanna/src/client/app/App.tsx")
+    .replaceAll("{path}", "/Users/me/project/src/App.tsx")
     .replaceAll("{line}", "12")
     .replaceAll("{column}", "1")
   const analyticsEnabled = appSettings?.analyticsEnabled !== false

@@ -169,7 +169,7 @@ export interface StartKannaServerOptions {
    * Pi's picker from the file, all into the process-wide provider catalog, so
    * tests pass stand-ins (`__fixtures__/test-server.ts`).
    */
-  machine?: Pick<AgentCoordinatorArgs, "codexManager" | "cursorManager" | "grokManager" | "piManager" | "startClaudeSession" | "probeClaudeModels"> & {
+  machine?: Pick<AgentCoordinatorArgs, "codexManager" | "cursorManager" | "grokManager" | "antigravityManager" | "piManager" | "startClaudeSession" | "probeClaudeModels"> & {
     inheritShellPath?: () => Promise<void>
     llmProviderFile?: string
     /** Defaults to `<data root>/allowed-hosts`. */
@@ -337,6 +337,7 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
     codexManager,
     cursorManager: machine.cursorManager,
     grokManager: machine.grokManager,
+    antigravityManager: machine.antigravityManager,
     piManager: machine.piManager,
     startClaudeSession: machine.startClaudeSession,
     probeClaudeModels: machine.probeClaudeModels,
@@ -379,6 +380,7 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
     fetchClaudeUsage: () => agent.fetchClaudeUsage(),
     fetchCodexRateLimits: () => agent.fetchCodexRateLimits(),
     fetchGrokUsage: () => agent.fetchGrokUsage(),
+    fetchAntigravityUsage: () => agent.fetchAntigravityUsage(),
   })
   await usageLimits.initialize()
   agent.setClaudeRateLimitListener((info) => usageLimits.recordClaudeRateLimitPush(info))
@@ -402,6 +404,9 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
       }
       if (service === "grok") {
         void agent.refreshGrokModelCatalog()
+      }
+      if (service === "antigravity") {
+        void agent.refreshAntigravityModelCatalog()
       }
       if (service === "codex") {
         void agent.refreshCodexModelCatalog()
@@ -448,6 +453,7 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
   void agent.refreshCursorModelCatalog()
   void agent.refreshCodexModelCatalog()
   void agent.refreshGrokModelCatalog()
+  void agent.refreshAntigravityModelCatalog()
   // Claude's first probe waits for the login shell's PATH, which is where
   // `claude` is found; startClaudeModelRefresh keeps it current after that.
   const stopClaudeModelRefresh = agent.startClaudeModelRefresh({

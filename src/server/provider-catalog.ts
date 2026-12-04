@@ -1,5 +1,6 @@
 import type {
   AgentProvider,
+  AntigravityModelOptions,
   ClaudeModelOptions,
   CodexModelOptions,
   CursorModelOptions,
@@ -20,6 +21,7 @@ import {
   deriveModelLabel,
   withPiFaveModels,
   supportsClaudeFastMode,
+  normalizeAntigravityReasoningEffort,
   normalizeCodexReasoningEffort,
   normalizeGrokReasoningEffort,
   normalizePiReasoningEffort,
@@ -453,6 +455,22 @@ export function normalizeGrokModelOptions(
   }
 }
 
+export function normalizeAntigravityModelOptions(
+  model: string,
+  modelOptions?: ModelOptions,
+  legacyEffort?: string,
+): AntigravityModelOptions {
+  const reasoningEffort = modelOptions?.antigravity?.reasoningEffort
+  return {
+    // Against the live list (applyAntigravityModels): each model has its own levels.
+    reasoningEffort: normalizeAntigravityReasoningEffort(
+      model,
+      typeof reasoningEffort === "string" && reasoningEffort.trim() ? reasoningEffort : legacyEffort,
+      getServerProviderCatalog("antigravity").models,
+    ),
+  }
+}
+
 export function normalizeCursorModelOptions(modelOptions?: ModelOptions): CursorModelOptions {
   return {
     fastMode: typeof modelOptions?.cursor?.fastMode === "boolean"
@@ -520,5 +538,65 @@ export function applyGrokModels(models: ReadonlyArray<GrokCliModelInfo>): boolea
     defaultModel,
     models: nextModels,
   })
+  return true
+}
+
+export interface AntigravityCliModelInfo {
+  /** The model without a thinking level ("gemini-4-neon"). */
+  id: string
+  label: string
+  /** Its thinking levels, lightest first. Empty when it has none. */
+  efforts: string[]
+  defaultEffort?: string
+  isDefault?: boolean
+}
+
+/**
+ * Replace the antigravity provider's model list with the account's live list
+ * from `agy models` (parseAntigravityModelList). Each row carries its own
+ * thinking levels, like a Codex row. Returns true when the catalog changed.
+ */
+export function applyAntigravityModels(models: ReadonlyArray<AntigravityCliModelInfo>): boolean {
+  const index = SERVER_PROVIDERS.findIndex((provider) => provider.id === "antigravity")
+  const provider = SERVER_PROVIDERS[index]
+  if (!provider) return false
+
+  const nextModels: ProviderModelOption[] = []
+  for (const model of models) {
+    const id = model.id.trim()
+    if (!id || nextModels.some((existing) => existing.id === id)) continue
+    const supportedReasoningEfforts = model.efforts.map((effort) => ({
+      id: effort,
+      label: codexReasoningEffortLabel(effort),
+    }))
+    const defaultReasoningEffort = model.defaultEffort && model.efforts.includes(model.defaultEffort)
+      ? model.defaultEffort
+      : model.efforts[0]
+    nextModels.push({
+      id,
+      label: model.label || deriveModelLabel(id),
+      supportsEffort: supportedReasoningEfforts.length > 0,
+      // Always present, so a model with no levels reads as "none" and not as "unknown".
+      supportedReasoningEfforts,
+      ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+      // Every session reports this window (`usage_update.size`).
+      contextWindowTokens: 1_048_576,
+    })
+  }
+  if (nextModels.length === 0) return false
+
+  const cliDefault = models.find((model) => model.isDefault)?.id
+  const defaultModel = nextModels.some((model) => model.id === provider.defaultModel)
+    ? provider.defaultModel
+    : nextModels.find((model) => model.id === cliDefault)?.id ?? nextModels[0]!.id
+
+  if (
+    defaultModel === provider.defaultModel
+    && JSON.stringify(nextModels) === JSON.stringify(provider.models)
+  ) {
+    return false
+  }
+
+  SERVER_PROVIDERS.splice(index, 1, { ...provider, defaultModel, models: nextModels })
   return true
 }

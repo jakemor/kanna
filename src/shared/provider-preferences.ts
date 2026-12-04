@@ -6,6 +6,8 @@ import {
   isCodexReasoningEffort,
   isGrokReasoningEffort,
   isPiReasoningEffort,
+  normalizeAntigravityModelId,
+  normalizeAntigravityReasoningEffort,
   normalizeClaudeFastMode,
   normalizeClaudeModelId,
   normalizeCodexModelId,
@@ -17,6 +19,7 @@ import {
   normalizePiReasoningEffort,
   supportsClaudeMaxReasoningEffort,
   type AgentProvider,
+  type AntigravityModelOptions,
   type AppSettingsPatch,
   type ChatProviderPreferences,
   type ClaudeModelOptions,
@@ -142,6 +145,25 @@ export function normalizeGrokPreference(value?: ProviderPreferenceInput): Provid
   }
 }
 
+export function normalizeAntigravityPreference(
+  value?: ProviderPreferenceInput,
+): ProviderPreference<AntigravityModelOptions> {
+  const model = normalizeAntigravityModelId(modelIdFromInput(value))
+  return {
+    model,
+    modelOptions: {
+      // Against the static catalog only: a model `agy models` added later
+      // keeps the effort as given, and the turn clamps it to the live list.
+      reasoningEffort: normalizeAntigravityReasoningEffort(
+        model,
+        value?.modelOptions?.reasoningEffort ?? value?.effort,
+      ),
+    },
+    planMode: value?.planMode === true,
+    autoPlan: false,
+  }
+}
+
 // Exhaustive provider dispatch: the record is keyed by AgentProvider, so adding a
 // provider to AgentProvider forces a new entry here instead of silently falling
 // through to one provider's branch.
@@ -152,6 +174,7 @@ export const PROVIDER_NORMALIZERS: {
   codex: normalizeCodexPreference,
   cursor: normalizeCursorPreference,
   grok: normalizeGrokPreference,
+  antigravity: normalizeAntigravityPreference,
   pi: normalizePiPreference,
 }
 
@@ -170,6 +193,7 @@ export function normalizeProviderDefaults(
     codex: normalizeCodexPreference(value?.codex),
     cursor: normalizeCursorPreference(value?.cursor),
     grok: normalizeGrokPreference(value?.grok),
+    antigravity: normalizeAntigravityPreference(value?.antigravity),
     pi: normalizePiPreference(value?.pi),
   }
 }
@@ -219,6 +243,14 @@ export function mergeProviderDefaultsPatch(
       modelOptions: {
         ...current.grok.modelOptions,
         ...patch?.grok?.modelOptions,
+      },
+    },
+    antigravity: {
+      ...current.antigravity,
+      ...patch?.antigravity,
+      modelOptions: {
+        ...current.antigravity.modelOptions,
+        ...patch?.antigravity?.modelOptions,
       },
     },
     pi: {

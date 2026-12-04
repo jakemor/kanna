@@ -2,6 +2,7 @@ import type { Dirent, Stats } from "node:fs"
 import { open, readFile, readdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import type { AgentProvider } from "../shared/types"
 import { resolveLocalPath } from "./paths"
 
@@ -445,10 +446,78 @@ export class GrokProjectDiscoveryAdapter implements ProjectDiscoveryAdapter {
   }
 }
 
+/** The folders of one Antigravity project record: `folderUri`, bare or under `gitFolder`. */
+export function antigravityProjectFolders(record: unknown): string[] {
+  const resources = (record as { projectResources?: { resources?: unknown } } | null)?.projectResources?.resources
+  if (!Array.isArray(resources)) return []
+  const folders: string[] = []
+  for (const resource of resources as Array<{ folderUri?: unknown; gitFolder?: { folderUri?: unknown } } | null>) {
+    const uri = resource?.folderUri ?? resource?.gitFolder?.folderUri
+    if (typeof uri !== "string" || !uri.startsWith("file://")) continue
+    try {
+      folders.push(fileURLToPath(uri))
+    } catch {
+      // Not a path on this machine.
+    }
+  }
+  return folders
+}
+
+/**
+ * Antigravity keeps its conversations in one flat directory of databases,
+ * with no folder in their names. The folders it has worked in are in its
+ * project records instead (`~/.gemini/config/projects/<id>.json`), which the
+ * desktop app and the CLI share.
+ */
+export class AntigravityProjectDiscoveryAdapter implements ProjectDiscoveryAdapter {
+  readonly provider = "antigravity" as const
+
+  async scan(homeDir: string = homedir()): Promise<ProviderDiscoveredProject[]> {
+    const projectsDir = path.join(homeDir, ".gemini", "config", "projects")
+    let entries: Dirent[]
+    try {
+      entries = await readdir(projectsDir, { withFileTypes: true })
+    } catch {
+      return []
+    }
+
+    const scanned = await mapWithConcurrency(entries, SCAN_CONCURRENCY, async (entry): Promise<ProviderDiscoveredProject[]> => {
+      if (!entry.isFile() || !entry.name.endsWith(".json")) return []
+      const filePath = path.join(projectsDir, entry.name)
+      const fileStat = await statOrNull(filePath)
+      if (!fileStat) return []
+      let record: unknown
+      try {
+        record = JSON.parse(await readFile(filePath, "utf8"))
+      } catch {
+        return []
+      }
+      const found: ProviderDiscoveredProject[] = []
+      for (const folder of antigravityProjectFolders(record)) {
+        const normalizedPath = await normalizeExistingDirectory(folder)
+        if (!normalizedPath) continue
+        found.push({
+          provider: this.provider,
+          localPath: normalizedPath,
+          title: path.basename(normalizedPath) || normalizedPath,
+          modifiedAt: fileStat.mtimeMs,
+        })
+      }
+      return found
+    })
+
+    return mergeDiscoveredProjects(scanned.flat()).map((project) => ({
+      provider: this.provider,
+      ...project,
+    }))
+  }
+}
+
 export const DEFAULT_PROJECT_DISCOVERY_ADAPTERS: ProjectDiscoveryAdapter[] = [
   new ClaudeProjectDiscoveryAdapter(),
   new CodexProjectDiscoveryAdapter(),
   new GrokProjectDiscoveryAdapter(),
+  new AntigravityProjectDiscoveryAdapter(),
 ]
 
 /**

@@ -62,6 +62,7 @@ interface AppSettingsFile {
     codex?: ProviderPreferenceInput
     cursor?: ProviderPreferenceInput
     grok?: ProviderPreferenceInput
+    antigravity?: ProviderPreferenceInput
     pi?: ProviderPreferenceInput
   }
   newSidebarEnabled?: unknown
@@ -162,7 +163,7 @@ function normalizePaneVisibilityScope(value: unknown): PaneVisibilityScope {
 }
 
 function normalizeDefaultProvider(value: unknown): DefaultProviderPreference {
-  return value === "claude" || value === "codex" || value === "cursor" || value === "grok" || value === "pi" || value === "last_used"
+  return value === "claude" || value === "codex" || value === "cursor" || value === "grok" || value === "antigravity" || value === "pi" || value === "last_used"
     ? value
     : "last_used"
 }

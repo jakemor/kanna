@@ -2,6 +2,7 @@ import path from "node:path"
 import { CodexAppServerManager } from "../codex-app-server"
 import { CursorCliManager } from "../cursor-cli"
 import { GrokCliManager } from "../grok-cli"
+import { AntigravityCliManager } from "../antigravity-cli"
 import { PiAgentManager } from "../pi-agent"
 import { startKannaServer, type StartKannaServerOptions } from "../server"
 
@@ -19,6 +20,7 @@ export function offlineMachine(dataDir: string): NonNullable<StartKannaServerOpt
     codexManager: new CodexAppServerManager({ spawnProcess: () => unavailable("codex") }),
     cursorManager: new CursorCliManager({ spawnProcess: () => unavailable("cursor-agent") }),
     grokManager: new GrokCliManager({ spawnProcess: () => unavailable("grok") }),
+    antigravityManager: new AntigravityCliManager({ spawnProcess: () => unavailable("agy") }),
     piManager: new PiAgentManager({ dataDir: path.join(dataDir, "pi") }),
     startClaudeSession: async () => unavailable("claude"),
     probeClaudeModels: async () => unavailable("claude"),

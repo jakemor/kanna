@@ -24,12 +24,17 @@ import type { AgentProvider } from "../shared/types"
  * - grok: its `AskUserQuestion` and `ExitPlanMode`, and only in plan mode.
  *   Outside it the headless CLI answers its own call and the turn goes on
  *   (`deferToUser` in `grok-cli.ts`).
+ * - antigravity: its `ask_question`, in any mode: the CLI ends the turn on it
+ *   and Kanna parks the turn for the answer (`antigravity-cli.ts`). Its plan
+ *   approval is not a tool either. Kanna raises it when the agent writes a
+ *   plan that asks for feedback, and `skipPlanApproval` stops that.
  * - cursor, pi: none. Neither has a call that reaches the user.
  *
  * A permission prompt is not here because none can happen: Claude's
  * `canUseTool` allows every other tool, Codex runs with `approvalPolicy:
  * "never"`, Cursor with `--force`, Grok with `--always-approve` or in its
- * read-only mode, and Pi asks for nothing.
+ * read-only mode, Antigravity's requests are all allowed by its adapter, and
+ * Pi asks for nothing.
  *
  * A provider that gains a tool like these needs a line here, or its chats
  * can stall the chats that hand them work.
@@ -53,6 +58,7 @@ export const USER_PROMPT_TOOLS: Record<AgentProvider, readonly UserPromptTool[]>
     { name: "AskUserQuestion", only: "planMode" },
     { name: "ExitPlanMode", only: "planMode" },
   ],
+  antigravity: [{ name: "ask_question" }],
   pi: [],
 }
 

@@ -5,6 +5,7 @@ import path from "node:path"
 
 import type { AgentProvider } from "../shared/types"
 import { grokSessionDir } from "./grok-cli"
+import { antigravityConversationPath } from "./antigravity-cli"
 
 /**
  * Whether a provider's native session artifact for a chat still exists on disk.
@@ -79,6 +80,11 @@ export function checkSessionArtifact(
     case "grok": {
       const parent = grokSessionDir(home, query.cwd)
       return statusFor(parent, path.join(parent, query.sessionToken))
+    }
+    case "antigravity": {
+      // One file per conversation, whatever directory it ran in.
+      const file = antigravityConversationPath(home, query.sessionToken)
+      return statusFor(path.dirname(file), file)
     }
     // codex surfaces its own resume failure (isRecoverableResumeError); pi is
     // out of scope. Neither is checked on disk.

@@ -1,6 +1,6 @@
 # Kanna — development notes
 
-Kanna is a local web UI for coding agents (Claude Code, Codex, Cursor, Grok Build, Pi).
+Kanna is a local web UI for coding agents (Claude Code, Codex, Cursor, Grok Build, Antigravity, Pi).
 Bun server + React 19 client, talking over one WebSocket.
 
 ## Commands
@@ -19,7 +19,8 @@ React client (src/client)
                                    ├─ snapshots: per-topic push with dedupe signatures
                                    ├─ AgentCoordinator (agent.ts) ── provider adapters:
                                    │    Claude Agent SDK (in agent.ts) · codex-app-server.ts
-                                   │    cursor-cli.ts · grok-cli.ts · pi-agent.ts
+                                   │    cursor-cli.ts · grok-cli.ts · antigravity-cli.ts
+                                   │    pi-agent.ts
                                    └─ EventStore (event-store.ts): JSONL logs + snapshot
                                       compaction + per-chat transcripts (~/.kanna/data)
 ```
@@ -38,9 +39,9 @@ React client (src/client)
   window back and the older slice arrives as an incremental push that lands
   in front. `outline` on the snapshot names every user prompt so the minimap
   covers the whole chat. Logic in `src/shared/transcript-window.ts`.
-- Provider adapters normalize three different wire protocols into
+- Provider adapters normalize each provider's wire protocol into
   `HarnessEvent`s (`harness-types.ts`). Claude runs through the Agent SDK in
-  `agent.ts` directly; codex/cursor/pi produce `HarnessTurn`s.
+  `agent.ts` directly; codex/cursor/grok/antigravity/pi produce `HarnessTurn`s.
 - Shutdown cancels every in-flight turn and marks its chat `resumePending`
   (`agent.interruptForShutdown`); the next boot restarts those turns with a
   wire-only "carry on" prompt (`resume-turns.ts`). A user-initiated cancel

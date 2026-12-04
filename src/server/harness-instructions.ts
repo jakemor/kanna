@@ -94,7 +94,7 @@ export const KANNA_VISUALIZATION_INSTRUCTIONS = [
 /**
  * Everything Kanna tells a harness that holds for the whole session. It goes
  * in the system prompt where the provider has an append hook (claude, pi,
- * codex), so it is cached there instead of being re-sent in every user turn.
+ * codex, antigravity), so it is cached there instead of being re-sent in every user turn.
  * Only notices that change turn to turn (skills, concurrent agents, steer)
  * belong on the user-text path. See attribution.ts for the per-provider hooks.
  *

@@ -21,6 +21,7 @@ const PROVIDER_LABELS: Record<AgentProvider, string> = {
   codex: "Codex",
   cursor: "Cursor",
   grok: "Grok",
+  antigravity: "Antigravity",
   pi: "Pi",
 }
 

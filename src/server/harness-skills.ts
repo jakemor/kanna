@@ -8,7 +8,7 @@ import type { AgentProvider, GlobalSkillSummary, HarnessSkill, HarnessSkillSourc
  *
  * Discovery has two tiers per provider:
  *   - live: ask the running harness (claude supportedCommands, codex skills/list,
- *     grok inspect --json, pi resource loader). Authoritative — includes
+ *     grok inspect --json, antigravity's session commands, pi resource loader). Authoritative — includes
  *     built-ins/plugins/enabled flags.
  *   - filesystem: Kanna scans the same directories the harness itself reads.
  *     Used for cold start (no session yet) and for cursor, which has no
@@ -17,7 +17,7 @@ import type { AgentProvider, GlobalSkillSummary, HarnessSkill, HarnessSkillSourc
  * A prompt can name any number of skills, anywhere in the text. Invocation is
  * translated per provider at the adapter boundary (the transcript always keeps
  * the user's typed text verbatim):
- *   - claude/grok/pi: a message that *starts* with "/name" expands natively, so
+ *   - claude/grok/antigravity/pi: a message that *starts* with "/name" expands natively, so
  *     that one passes through; every other "/name" gets the failsafe block.
  *   - codex: structured `{type:"skill", name, path}` input item per skill + failsafe block.
  *   - cursor: failsafe block only (no headless expansion exists).
@@ -341,12 +341,33 @@ export function scanGrokSkills(args: ScanArgs): HarnessSkill[] {
   ])
 }
 
+/**
+ * Antigravity discovery: `.agents/skills` (and its older spellings) from the
+ * working directory up to the repository root, then the user-level roots.
+ * It leaves out the CLI's built-in commands (/plan, /goal, /compact), which
+ * only a session lists (AntigravityCliManager.liveSkills).
+ */
+export function scanAntigravitySkills(args: ScanArgs): HarnessSkill[] {
+  const home = args.home ?? homedir()
+  const repoRoots = collectAncestorDirsToRepoRoot(args.cwd)
+    .flatMap((dir) => [
+      path.join(dir, ".gemini", "skills"),
+      path.join(dir, ".agents", "skills"),
+      path.join(dir, ".agent", "skills"),
+    ])
+  return dedupeSkillsByName([
+    ...repoRoots.flatMap(scanSkillsRoot),
+    ...scanSkillsRoot(path.join(home, ".gemini", "config", "skills")),
+    ...scanSkillsRoot(path.join(home, ".agents", "skills")),
+  ])
+}
+
 /** Resolve a typed `/name` against a skill list (exact match on the namespaced name). */
 export function findSkillByName(skills: HarnessSkill[], name: string): HarnessSkill | null {
   return skills.find((skill) => skill.name === name) ?? null
 }
 
-const PROVIDER_ORDER: readonly AgentProvider[] = ["claude", "codex", "cursor", "grok", "pi"]
+const PROVIDER_ORDER: readonly AgentProvider[] = ["claude", "codex", "cursor", "grok", "antigravity", "pi"]
 
 /**
  * User-level skill roots and the harnesses that read each of them. This is the
@@ -356,10 +377,11 @@ const PROVIDER_ORDER: readonly AgentProvider[] = ["claude", "codex", "cursor", "
 export function globalSkillRoots(home: string): { dir: string; providers: AgentProvider[] }[] {
   return [
     // The cross-harness standard dir: codex, cursor, and pi all read it natively.
-    { dir: path.join(home, ".agents", "skills"), providers: ["codex", "cursor", "grok", "pi"] },
+    { dir: path.join(home, ".agents", "skills"), providers: ["codex", "cursor", "grok", "antigravity", "pi"] },
     { dir: path.join(home, ".claude", "skills"), providers: ["claude"] },
     { dir: path.join(home, ".cursor", "skills"), providers: ["cursor"] },
     { dir: path.join(home, ".grok", "skills"), providers: ["grok"] },
+    { dir: path.join(home, ".gemini", "config", "skills"), providers: ["antigravity"] },
     // Deprecated codex location, but current codex builds still scan it.
     { dir: path.join(home, ".codex", "skills"), providers: ["codex"] },
   ]

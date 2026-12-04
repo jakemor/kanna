@@ -3,6 +3,7 @@ import {
   resolveModelLabel,
   type AgentProvider,
   type ChatMode,
+  type AntigravityModelOptions,
   type ClaudeModelOptions,
   type CodexModelOptions,
   type CursorModelOptions,
@@ -171,7 +172,7 @@ function FastBoltIcon({ className }: { className?: string }) {
   )
 }
 
-type ModelOptionsOf = ClaudeModelOptions | CodexModelOptions | CursorModelOptions | PiModelOptions
+type ModelOptionsOf = ClaudeModelOptions | CodexModelOptions | CursorModelOptions | PiModelOptions | AntigravityModelOptions
 
 export interface HarnessMenuBodyProps {
   providers: ProviderCatalogEntry[]

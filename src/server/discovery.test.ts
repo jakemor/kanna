@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
+  AntigravityProjectDiscoveryAdapter,
   ClaudeProjectDiscoveryAdapter,
   CodexProjectDiscoveryAdapter,
   discoverProjects,
@@ -275,6 +276,40 @@ describe("project discovery", () => {
     writeCodexSession(sessionFile, "session", secondProject, new Date("2026-03-16T23:10:00.000Z"))
     await adapter.scan(homeDir)
     expect(reads).toEqual([sessionFile, sessionFile, sessionFile])
+  })
+
+  test("Antigravity adapter reads the folders of its project records", async () => {
+    const homeDir = makeTempDir()
+    const plainDir = path.join(homeDir, "workspace", "plain")
+    const gitDir = path.join(homeDir, "workspace", "git-project")
+    const recordsDir = path.join(homeDir, ".gemini", "config", "projects")
+    mkdirSync(plainDir, { recursive: true })
+    mkdirSync(gitDir, { recursive: true })
+    mkdirSync(recordsDir, { recursive: true })
+    // The two shapes the CLI writes, a record with no folder, and one whose folder is gone.
+    writeFileSync(path.join(recordsDir, "a.json"), JSON.stringify({
+      id: "a",
+      name: "plain",
+      projectResources: { resources: [{ folderUri: `file://${plainDir}` }] },
+    }))
+    writeFileSync(path.join(recordsDir, "b.json"), JSON.stringify({
+      id: "b",
+      name: "git-project",
+      projectResources: { resources: [{ gitFolder: { folderUri: `file://${gitDir}`, defaultBranch: "main" } }] },
+    }))
+    writeFileSync(path.join(recordsDir, "c.json"), JSON.stringify({ id: "c", name: "CLI Project", projectResources: {} }))
+    writeFileSync(path.join(recordsDir, "d.json"), JSON.stringify({
+      id: "d",
+      name: "gone",
+      projectResources: { resources: [{ folderUri: `file://${path.join(homeDir, "workspace", "gone")}` }] },
+    }))
+
+    const projects = await new AntigravityProjectDiscoveryAdapter().scan(homeDir)
+
+    expect(projects.map((project) => ({ provider: project.provider, title: project.title })).sort((a, b) => a.title.localeCompare(b.title))).toEqual([
+      { provider: "antigravity", title: "git-project" },
+      { provider: "antigravity", title: "plain" },
+    ])
   })
 
   test("discoverProjects shares one scan between concurrent callers", async () => {

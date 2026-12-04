@@ -356,6 +356,30 @@ export function ProvidersSection({
             />
           </SettingsRow>
 
+          <SettingsRow def={SETTINGS_ROWS.antigravityDefaults} description={null} icon={<ProviderLogo provider="antigravity" />} wideControl>
+            <ChatPreferenceControls
+              availableProviders={state.availableProviders}
+              selectedProvider="antigravity"
+              showProviderPicker={false}
+              providerLocked
+              model={providerDefaults.antigravity.model}
+              modelOptions={providerDefaults.antigravity.modelOptions}
+              onModelChange={(_, model) => {
+                handleProviderDefaultModelChange("antigravity", model)
+              }}
+              onModelOptionChange={(change) => {
+                // Like Grok's, the effort picker reports through the codex change type.
+                if (change.type === "codexReasoningEffort") {
+                  handleProviderDefaultModelOptionsChange("antigravity", { reasoningEffort: change.effort })
+                }
+              }}
+              mode={chatModeFromFlags(providerDefaults.antigravity.planMode, providerDefaults.antigravity.autoPlan)}
+              onModeChange={(mode) => handleProviderDefaultModeChange("antigravity", mode)}
+              includeMode
+              className="justify-start flex-wrap"
+            />
+          </SettingsRow>
+
           <SettingsRow def={SETTINGS_ROWS.piDefaults} description={null} icon={<ProviderLogo provider="pi" />} wideControl>
             <ChatPreferenceControls
               availableProviders={state.availableProviders}

@@ -1,10 +1,12 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
 import {
+  applyAntigravityModels,
   applyClaudeSdkModels,
   applyCodexModels,
   applyCursorModels,
   applyGrokModels,
+  type AntigravityCliModelInfo,
   type ClaudeSdkModelInfo,
   type CodexAppServerModelInfo,
   type CursorCliModelInfo,
@@ -14,7 +16,7 @@ import {
 /**
  * The last model list each harness reported, as it reported it. The live
  * lists only arrive once a probe or a turn has asked the harness, which takes
- * seconds for Codex, Cursor and Grok and, for Claude, a Claude process. Until
+ * seconds for Codex, Cursor, Grok and Antigravity and, for Claude, a Claude process. Until
  * then the picker would show the static catalog. The cache lets a fresh boot
  * show the last known list right away, and the probes refresh it behind.
  *
@@ -28,6 +30,7 @@ export interface ProviderModelLists {
   codex?: CodexAppServerModelInfo[]
   cursor?: CursorCliModelInfo[]
   grok?: GrokCliModelInfo[]
+  antigravity?: AntigravityCliModelInfo[]
 }
 
 type CachedProvider = keyof ProviderModelLists
@@ -37,6 +40,7 @@ const APPLY: { [K in CachedProvider]-?: (models: NonNullable<ProviderModelLists[
   codex: applyCodexModels,
   cursor: applyCursorModels,
   grok: applyGrokModels,
+  antigravity: applyAntigravityModels,
 }
 
 export class ProviderModelCache {

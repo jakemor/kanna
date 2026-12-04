@@ -66,6 +66,25 @@ export function GrokIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
   )
 }
 
+/**
+ * The Antigravity mark (Google), from lobehub's icon set:
+ * https://unpkg.com/@lobehub/icons-static-svg@latest/icons/antigravity.svg
+ */
+export function AntigravityIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      fillRule="evenodd"
+      aria-hidden="true"
+      className={cn("shrink-0", className)}
+      {...props}
+    >
+      <path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" />
+    </svg>
+  )
+}
+
 export function PiIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
   return (
     <svg
@@ -119,6 +138,7 @@ export const PROVIDER_ICONS: Record<AgentProvider, IconComponent> = {
   codex: OpenAIIcon,
   cursor: CursorIcon,
   grok: GrokIcon,
+  antigravity: AntigravityIcon,
   pi: PiIcon,
 }
 
@@ -127,6 +147,7 @@ export const AUTH_SERVICE_ICONS: Record<AuthServiceId, IconComponent> = {
   codex: OpenAIIcon,
   cursor: CursorIcon,
   grok: GrokIcon,
+  antigravity: AntigravityIcon,
   gh: GitHubIcon,
   openrouter: OpenRouterIcon,
 }

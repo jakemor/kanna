@@ -110,6 +110,12 @@ describe("migrateChatPreferencesState", () => {
           planMode: false,
           autoPlan: false,
         },
+        antigravity: {
+          model: "gemini-4-neon",
+          modelOptions: { reasoningEffort: "high" },
+          planMode: false,
+          autoPlan: false,
+        },
         pi: {
           model: "~anthropic/claude-fable-latest",
           modelOptions: { reasoningEffort: "medium" },

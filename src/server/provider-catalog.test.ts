@@ -4,9 +4,11 @@ import {
   applyClaudeSdkModels,
   applyCodexModels,
   applyCursorModels,
+  applyAntigravityModels,
   applyGrokModels,
   applyPiFaveModels,
   cursorModelIdForOptions,
+  normalizeAntigravityModelOptions,
   normalizeClaudeModelOptions,
   normalizeCodexModelOptions,
   normalizeCursorModelOptions,
@@ -121,6 +123,38 @@ describe("provider catalog normalization", () => {
     expect(cursorModelIdForOptions("composer-2.5", { fastMode: true })).toBe("composer-2.5-fast")
     // Idempotent if the base id already carries the suffix.
     expect(cursorModelIdForOptions("composer-2.5-fast", { fastMode: true })).toBe("composer-2.5-fast")
+  })
+
+  test("applyAntigravityModels overlays `agy models`, each model with its own thinking levels", () => {
+    const live = [
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high", isDefault: true },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+      { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", efforts: [] },
+    ]
+    expect(applyAntigravityModels(live)).toBe(true)
+
+    const antigravity = SERVER_PROVIDERS.find((provider) => provider.id === "antigravity")!
+    expect(antigravity.defaultModel).toBe("gemini-4-neon")
+    expect(antigravity.models.map((model) => model.id)).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator"])
+    expect(antigravity.models[1]).toMatchObject({
+      supportsEffort: true,
+      supportedReasoningEfforts: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+      ],
+      defaultReasoningEffort: "medium",
+      contextWindowTokens: 1_048_576,
+    })
+    // No levels: an empty list, which is how the composer knows to hide the control.
+    expect(antigravity.models[2]).toMatchObject({ supportsEffort: false, supportedReasoningEfforts: [] })
+    expect(applyAntigravityModels(live)).toBe(false)
+
+    // A level the model lacks falls to the model's default; one it has is kept.
+    expect(normalizeAntigravityModelOptions("gemini-4-carbon", { antigravity: { reasoningEffort: "xhigh" } })).toEqual({ reasoningEffort: "medium" })
+    expect(normalizeAntigravityModelOptions("gemini-4-neon", { antigravity: { reasoningEffort: "xhigh" } })).toEqual({ reasoningEffort: "xhigh" })
+    expect(normalizeAntigravityModelOptions("gemini-4-neon", undefined, "low")).toEqual({ reasoningEffort: "low" })
+    expect(normalizeServerModel("antigravity", "gemini-pro-orchestrator")).toBe("gemini-pro-orchestrator")
   })
 
   test("applyGrokModels overlays the live grok models list", () => {

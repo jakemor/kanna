@@ -4,7 +4,8 @@
  * Harness commits (advisory): buildKannaAttributionInstructions is appended to
  * each provider's system prompt (via harness-instructions.ts) — natively for
  * claude (systemPrompt.append), pi (DefaultResourceLoader.appendSystemPrompt)
- * and codex (collaborationMode.settings.developer_instructions). Cursor and
+ * codex (collaborationMode.settings.developer_instructions) and antigravity
+ * (`_meta.antigravity.systemPrompt.append` on session/new). Cursor and
  * grok expose no append hook, so they ride the same user-text <system-message>
  * path the skill failsafe uses. All of these are instructions to a model:
  * compliance is high but not guaranteed.
@@ -15,9 +16,9 @@
  * agent trailer — no agent ran.
  *
  * The agent id is baked into the instructions, so it costs nothing per turn.
- * Codex and cursor rebuild theirs every turn and are always current. Claude and
- * pi bake theirs at session start and drift when setModel() swaps the model on
- * a live session, so those two append buildKannaAgentCorrection to the turn
+ * Codex and cursor rebuild theirs every turn and are always current. Claude,
+ * pi and antigravity bake theirs at session start and drift when the model
+ * changes on that session, so those three append buildKannaAgentCorrection to the turn
  * text from the drift onward — a bare value, because the rule is already in
  * their (cached) system prompt.
  *

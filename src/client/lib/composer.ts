@@ -1,7 +1,9 @@
 import {
   chatModeFromFlags,
   CLAUDE_REASONING_OPTIONS,
+  getAntigravityReasoningOptions,
   getCodexReasoningOptions,
+  normalizeAntigravityReasoningEffort,
   normalizeClaudeFastMode,
   normalizeCodexModelId,
   normalizeCodexReasoningEffort,
@@ -58,6 +60,21 @@ export function applyModelToComposerState(
           normalizedModel,
           state.modelOptions.reasoningEffort,
           providerConfig?.id === "codex" ? providerConfig.models : undefined,
+        ),
+      },
+    }
+  }
+  if (state.provider === "antigravity") {
+    // Each model has its own thinking levels, read from the CLI at runtime.
+    return {
+      ...state,
+      model,
+      modelOptions: {
+        ...state.modelOptions,
+        reasoningEffort: normalizeAntigravityReasoningEffort(
+          model,
+          state.modelOptions.reasoningEffort,
+          providerConfig?.id === "antigravity" ? providerConfig.models : undefined,
         ),
       },
     }
@@ -119,6 +136,14 @@ export function getEffectiveComposerState(
         provider: "grok",
         model: chatModel ?? providerDefaults.grok.model,
         modelOptions: { ...providerDefaults.grok.modelOptions },
+        planMode: composerState.planMode,
+        autoPlan: composerState.autoPlan,
+      }
+    case "antigravity":
+      return {
+        provider: "antigravity",
+        model: chatModel ?? providerDefaults.antigravity.model,
+        modelOptions: { ...providerDefaults.antigravity.modelOptions },
         planMode: composerState.planMode,
         autoPlan: composerState.autoPlan,
       }
@@ -246,7 +271,11 @@ export function deriveComposerOptionControls(
     fastMode?: boolean
   }
 
-  const reasoning = state.provider === "cursor"
+  // An Antigravity model with no thinking levels (the orchestrators) has no effort control.
+  const antigravityEfforts = state.provider === "antigravity"
+    ? getAntigravityReasoningOptions(state.model, providerConfig?.id === "antigravity" ? providerConfig.models : undefined)
+    : null
+  const reasoning = state.provider === "cursor" || antigravityEfforts?.length === 0
     ? null
     : {
       options: (
@@ -259,7 +288,9 @@ export function deriveComposerOptionControls(
             ? [...PI_REASONING_OPTIONS]
             : state.provider === "grok"
               ? [...GROK_REASONING_OPTIONS]
-              : [...getCodexReasoningOptions(state.model, providerConfig?.models)]
+              : antigravityEfforts
+                ? [...antigravityEfforts]
+                : [...getCodexReasoningOptions(state.model, providerConfig?.models)]
       ) as ComposerOptionChoice[],
       selectedId: modelOptions.reasoningEffort,
     }

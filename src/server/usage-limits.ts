@@ -11,6 +11,7 @@ import type {
   UsageLimitsSnapshot,
 } from "../shared/types"
 import { grokProductUsageWindows, moneyVal, type GrokBillingRaw, type GrokUserRaw } from "./grok-cli"
+import type { AntigravityUsageGroup } from "./antigravity-cli"
 
 // ---------------------------------------------------------------------------
 // Raw provider shapes (subset of what the SDK / app-server return). We keep
@@ -550,6 +551,48 @@ export function normalizeGrokAccountUsage(
   return snapshot
 }
 
+/**
+ * `agy usage` reports what is left of each quota: a weekly and a five-hour
+ * bucket per model group ("Gemini Models", "Claude and GPT models"). Kanna's
+ * bars show what is used, so the fraction is turned round.
+ */
+export function normalizeAntigravityUsage(
+  groups: AntigravityUsageGroup[] | null,
+  now: string,
+  source: UsageLimitSource = "on_demand",
+): ProviderUsageSnapshot {
+  const base: ProviderUsageSnapshot = {
+    provider: "antigravity",
+    status: "unknown",
+    plan: null,
+    windows: [],
+    credits: null,
+    detail: null,
+    updatedAt: null,
+  }
+  if (!groups) {
+    return { ...base, status: "unavailable", detail: "Sign in to Antigravity to see usage limits." }
+  }
+  const windows: UsageLimitWindow[] = groups.flatMap((group) => group.buckets.map((bucket) => ({
+    id: bucket.id,
+    label: `${bucket.window === "5h" ? "5-hour" : bucket.window === "weekly" ? "Weekly" : bucket.name} · ${group.name}`,
+    usedPercent: bucket.remainingFraction == null
+      ? null
+      : Math.max(0, Math.min(100, (1 - bucket.remainingFraction) * 100)),
+    resetsAt: bucket.resetTime,
+    recordedAt: now,
+    source,
+  })))
+  const snapshot: ProviderUsageSnapshot = {
+    ...base,
+    status: windows.length > 0 ? "ok" : "unavailable",
+    windows,
+    detail: windows.length > 0 ? null : "No Antigravity usage windows reported.",
+  }
+  snapshot.updatedAt = latestRecordedAt(snapshot)
+  return snapshot
+}
+
 function staticProviderSnapshot(provider: AgentProvider): ProviderUsageSnapshot {
   if (provider === "pi") {
     return {
@@ -562,7 +605,7 @@ function staticProviderSnapshot(provider: AgentProvider): ProviderUsageSnapshot 
       updatedAt: null,
     }
   }
-  if (provider === "grok") {
+  if (provider === "grok" || provider === "antigravity") {
     return {
       provider,
       status: "unknown",
@@ -589,7 +632,7 @@ function staticProviderSnapshot(provider: AgentProvider): ProviderUsageSnapshot 
 // Manager
 // ---------------------------------------------------------------------------
 
-const PROVIDER_ORDER: AgentProvider[] = ["claude", "codex", "cursor", "grok", "pi"]
+const PROVIDER_ORDER: AgentProvider[] = ["claude", "codex", "cursor", "grok", "antigravity", "pi"]
 
 /** Non-forced refreshes within this window reuse the last read (probes are pricey). */
 const REFRESH_TTL_MS = 60_000
@@ -606,6 +649,8 @@ export interface UsageLimitsManagerDeps {
   fetchCodexRateLimits?: () => Promise<CodexRateLimitsRaw | null>
   /** Fetch Grok Build billing + subscription from cli-chat-proxy. */
   fetchGrokUsage?: () => Promise<GrokUsageRaw | null>
+  /** `agy usage --json`, parsed; null when signed out. */
+  fetchAntigravityUsage?: () => Promise<AntigravityUsageGroup[] | null>
   now?: () => Date
 }
 
@@ -644,7 +689,7 @@ export class UsageLimitsManager {
       const text = await readFile(this.filePath, "utf8")
       if (text.trim()) {
         const parsed = JSON.parse(text) as UsageLimitsFile
-        for (const provider of ["claude", "codex", "grok"] as const) {
+        for (const provider of ["claude", "codex", "grok", "antigravity"] as const) {
           const persisted = parsed.providers?.[provider]
           if (persisted && typeof persisted === "object") {
             // Mark persisted windows as cache-sourced so the UI can show staleness.
@@ -722,7 +767,7 @@ export class UsageLimitsManager {
   }
 
   private async doRefresh() {
-    await Promise.all([this.refreshClaude(), this.refreshCodex(), this.refreshGrok()])
+    await Promise.all([this.refreshClaude(), this.refreshCodex(), this.refreshGrok(), this.refreshAntigravity()])
     this.lastRefreshAt = (this.deps.now?.() ?? new Date()).getTime()
     // Make refresh() a durable point: the persisted cache reflects this read.
     await this.persistChain
@@ -793,6 +838,23 @@ export class UsageLimitsManager {
     }
   }
 
+  private async refreshAntigravity() {
+    if (!this.deps.fetchAntigravityUsage) return
+    try {
+      const groups = await this.deps.fetchAntigravityUsage()
+      this.applyRefreshed("antigravity", normalizeAntigravityUsage(groups, this.nowIso()))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // Not installed is not a failure to report: the card stays empty.
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return
+      this.applyRefreshed("antigravity", {
+        provider: "antigravity", status: "unavailable", plan: null, windows: [], credits: null,
+        detail: `Failed to read Antigravity usage: ${message}`,
+        updatedAt: null,
+      })
+    }
+  }
+
   private async persist() {
     const file: UsageLimitsFile = {
       version: 1,
@@ -800,6 +862,7 @@ export class UsageLimitsManager {
         claude: this.snapshots.get("claude"),
         codex: this.snapshots.get("codex"),
         grok: this.snapshots.get("grok"),
+        antigravity: this.snapshots.get("antigravity"),
       },
     }
     try {

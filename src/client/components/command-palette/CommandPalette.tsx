@@ -699,7 +699,7 @@ export function CommandPalette({ state }: { state: KannaState }) {
     list.push({
       id: "usage",
       title: "Usage…",
-      keywords: ["limits", "rate limit", "quota", "credits", "plan", "utilization", "claude", "codex", "grok"],
+      keywords: ["limits", "rate limit", "quota", "credits", "plan", "utilization", "claude", "codex", "grok", "antigravity"],
       icon: <Gauge className={ICON_CLASS} />,
       run: () => pushPage({ page: "usage" }),
     })
@@ -980,7 +980,7 @@ export function CommandPalette({ state }: { state: KannaState }) {
         list.push({
           id: "change-harness",
           title: "Switch Harness…",
-          keywords: ["provider", "agent", "claude code", "codex", "cursor", "grok", "pi", "change provider"],
+          keywords: ["provider", "agent", "claude code", "codex", "cursor", "grok", "antigravity", "pi", "change provider"],
           icon: <Box className={ICON_CLASS} />,
           run: () => pushPage({ page: "harness" }),
         })

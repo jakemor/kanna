@@ -222,6 +222,37 @@ describe("deriveComposerOptionControls", () => {
     expect(controls.fastMode).toBeNull()
   })
 
+  test("antigravity offers each model's own thinking levels, and none for a model without them", () => {
+    const live = {
+      ...PROVIDERS.find((provider) => provider.id === "antigravity")!,
+      models: [
+        { id: "gemini-4-carbon", label: "Gemini 4 Carbon", supportsEffort: true, supportedReasoningEfforts: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }], defaultReasoningEffort: "medium" },
+        { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", supportsEffort: false, supportedReasoningEfforts: [] },
+      ],
+    }
+    const state = (model: string) => ({
+      provider: "antigravity",
+      model,
+      modelOptions: { reasoningEffort: "medium" },
+      planMode: false,
+      autoPlan: false,
+    }) as ComposerState
+
+    const carbon = deriveComposerOptionControls(state("gemini-4-carbon"), live)
+    expect(carbon.reasoning?.options.map((option) => option.id)).toEqual(["low", "medium"])
+    expect(carbon.mode?.options).toEqual(["full-access", "plan"])
+    expect(carbon.fastMode).toBeNull()
+    expect(deriveComposerOptionControls(state("gemini-pro-orchestrator"), live).reasoning).toBeNull()
+
+    // Picking a model moves an effort it lacks to the model's default.
+    const switched = applyModelToComposerState(
+      { ...state("gemini-4-neon"), modelOptions: { reasoningEffort: "xhigh" } } as ComposerState,
+      "gemini-4-carbon",
+      live,
+    )
+    expect(switched).toMatchObject({ model: "gemini-4-carbon", modelOptions: { reasoningEffort: "medium" } })
+  })
+
   test("cursor has no reasoning selector", () => {
     const cursorModel = cursorConfig.models[0]
     const controls = deriveComposerOptionControls(

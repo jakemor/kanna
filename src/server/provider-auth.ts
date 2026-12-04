@@ -21,6 +21,7 @@ import {
 } from "./claude-executable"
 import { compareVersions } from "./cli-runtime"
 import { parseGrokAuthStatus, parseGrokDeviceLogin, parseGrokVersion } from "./grok-cli"
+import { ANTIGRAVITY_BINARY, isAntigravityAuthError, parseAntigravityVersion } from "./antigravity-cli"
 
 export { parseGrokAuthStatus, parseGrokDeviceLogin, parseGrokVersion }
 import { resolveCommandPath as defaultResolveCommandPath } from "./process-utils"
@@ -54,6 +55,7 @@ const CLI_BINARIES: Record<Exclude<AuthServiceId, "openrouter">, string> = {
   codex: "codex",
   cursor: "cursor-agent",
   grok: "grok",
+  antigravity: ANTIGRAVITY_BINARY,
   gh: "gh",
 }
 
@@ -462,6 +464,7 @@ export class ProviderAuthManager {
       : service === "codex" ? parseCodexVersion(versionOutput)
       : service === "cursor" ? parseCursorVersion(versionResult.stdout)
       : service === "grok" ? parseGrokVersion(versionOutput)
+      : service === "antigravity" ? parseAntigravityVersion(versionOutput)
       : parseGhVersion(versionOutput)
 
     let authStatus: AuthServiceSnapshot["authStatus"] = "signed_out"
@@ -513,6 +516,18 @@ export class ProviderAuthManager {
       const parsed = parseGrokAuthStatus(`${result.stdout}\n${result.stderr}`)
       authStatus = parsed.loggedIn && result.code === 0 ? "signed_in" : "signed_out"
       account = parsed.loggedIn ? parsed.account : null
+    } else if (service === "antigravity") {
+      // The CLI has no status command and names no account. Listing models
+      // needs a sign-in, and says so when there is none.
+      const result = await this.deps.exec([binaryPath, "models"], { timeoutMs: 20_000 })
+      if (result.code === 0) {
+        authStatus = "signed_in"
+      } else if (isAntigravityAuthError(`${result.stdout}\n${result.stderr}`)) {
+        authStatus = "signed_out"
+      } else {
+        authStatus = "error"
+        statusDetail = truncateOutput(result.stderr || result.stdout)
+      }
     } else {
       const result = await this.deps.exec([binaryPath, "auth", "status"], { timeoutMs: 20_000 })
       if (result.code === 0) {
@@ -676,6 +691,12 @@ export class ProviderAuthManager {
       if (existing) return `${shellQuote(existing)} update`
       return "curl -fsSL https://x.ai/cli/install.sh | bash"
     }
+    if (service === "antigravity") {
+      const existing = this.resolvePath(CLI_BINARIES.antigravity)
+      if (existing) return `${shellQuote(existing)} update`
+      // The installer from antigravity.google/docs/getting-started; it puts `agy` in ~/.local/bin.
+      return "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    }
     // gh
     if (platform === "darwin") {
       // brew refreshes its formula index at most daily on its own, so without
@@ -749,6 +770,7 @@ export class ProviderAuthManager {
       : service === "codex" ? this.runCodexLogin(flow)
       : service === "cursor" ? this.runCursorLogin(flow)
       : service === "grok" ? this.runGrokLogin(flow)
+      : service === "antigravity" ? this.runAntigravityLogin(flow)
       : this.runClaudeLogin(flow)
 
     void run.catch((error) => {
@@ -1030,6 +1052,20 @@ export class ProviderAuthManager {
       configLoadFailed
         ? "Codex could not read ~/.codex/config.toml — fix or remove the line it names (or update Codex), then try again."
         : CODEX_DEVICE_AUTH_HINT
+    )
+  }
+
+  /**
+   * Not driven from here yet. The CLI signs in through a browser on this
+   * machine (`agy`, or `agy acp --login`), and its headless variant, where
+   * the user pastes back a code, stores the sign-in somewhere a normal run
+   * does not look. So the card says where to sign in.
+   */
+  private async runAntigravityLogin(flow: LoginFlowRuntime) {
+    this.failFlow(
+      flow,
+      "Sign in to Antigravity from a terminal.",
+      "Run `agy` in a terminal on this machine, choose Log in with Google, then check again here.",
     )
   }
 

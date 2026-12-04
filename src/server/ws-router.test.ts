@@ -144,6 +144,14 @@ const DEFAULT_APP_SETTINGS_SNAPSHOT: AppSettingsSnapshot = {
       planMode: false,
       autoPlan: false,
     },
+    antigravity: {
+      model: "gemini-4-neon",
+      modelOptions: {
+        reasoningEffort: "high",
+      },
+      planMode: false,
+      autoPlan: false,
+    },
     pi: {
       model: "~anthropic/claude-fable-latest",
       modelOptions: {
@@ -241,10 +249,10 @@ describe("skills helpers", () => {
       const snapshot = await listGlobalSkillsWithSources({ home, lockFilePath: lockPath })
       const byName = new Map(snapshot.skills.map((skill) => [skill.name, skill]))
 
-      // Lock-tracked skill carries its marketplace source; ~/.agents attributes codex/cursor/grok/pi.
+      // Lock-tracked skill carries its marketplace source; ~/.agents attributes codex/cursor/grok/antigravity/pi.
       expect(byName.get("installed-skill")).toMatchObject({
         source: "owner/repo",
-        providers: ["codex", "cursor", "grok", "pi"],
+        providers: ["codex", "cursor", "grok", "antigravity", "pi"],
       })
       // Hand-dropped skill still listed, claude-attributed, with no source.
       expect(byName.get("hand-dropped")?.providers).toEqual(["claude"])
@@ -2878,7 +2886,7 @@ describe("transcript windows", () => {
       // The client's cache may hold an old catalog, so the incremental first
       // push carries the current one.
       expect(chatData(ws, 0).incremental).toBe(true)
-      expect(providersOf(0)?.map((provider) => provider.id)).toEqual(["claude", "codex", "cursor", "grok", "pi"])
+      expect(providersOf(0)?.map((provider) => provider.id)).toEqual(["claude", "codex", "cursor", "grok", "antigravity", "pi"])
 
       // Unchanged catalog: no later push repeats it.
       await router.broadcastSnapshots()

@@ -14,6 +14,8 @@ describe("the tools that stop a turn for the user", () => {
     expect(userPromptToolsFor({ provider: "codex", ...DEFAULT })).toEqual(["request_user_input"])
     expect(userPromptToolsFor({ provider: "cursor", ...DEFAULT })).toEqual([])
     expect(userPromptToolsFor({ provider: "pi", ...DEFAULT })).toEqual([])
+    // Its question ends the turn in any mode. Its plan approval is Kanna's, not a tool.
+    expect(userPromptToolsFor({ provider: "antigravity", ...DEFAULT })).toEqual(["ask_question"])
     // Headless Grok answers its own question outside plan mode, so nothing waits.
     expect(userPromptToolsFor({ provider: "grok", ...DEFAULT })).toEqual([])
     expect(userPromptToolsFor({ provider: "grok", planMode: true, autoPlan: false })).toEqual(["AskUserQuestion", "ExitPlanMode"])

@@ -847,6 +847,33 @@ describe("flow lifecycle", () => {
     expect(second.killed).toBe(false)
   })
 
+  test("antigravity: signed in when `agy models` lists, signed out when it asks for a sign-in", async () => {
+    const exec = (signedIn: boolean) => (argv: string[]) => {
+      if (!argv[0]!.endsWith("/agy")) return signedOutExec(argv)
+      if (argv[1] === "--version") return { code: 0, stdout: "1.5.23\n", stderr: "" }
+      return signedIn
+        ? { code: 0, stdout: "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\n", stderr: "" }
+        : { code: 1, stdout: "Fetching available models...\n", stderr: "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.\n" }
+    }
+    const antigravity = async (signedIn: boolean) => {
+      const harness = createHarness({ paths: { agy: "/home/user/.local/bin/agy" }, exec: exec(signedIn) })
+      await harness.manager.refresh({ force: true })
+      return { harness, service: harness.manager.getSnapshot().services.find((s) => s.service === "antigravity")! }
+    }
+
+    expect((await antigravity(true)).service).toMatchObject({ installed: true, version: "1.5.23", authStatus: "signed_in" })
+    const signedOut = await antigravity(false)
+    expect(signedOut.service).toMatchObject({ installed: true, version: "1.5.23", authStatus: "signed_out" })
+
+    // Kanna does not drive this sign-in: the card says where to do it.
+    signedOut.harness.manager.startLogin("antigravity")
+    await Promise.resolve()
+    expect(signedOut.harness.manager.getSnapshot().services.find((s) => s.service === "antigravity")!.login).toMatchObject({
+      phase: "error",
+      hint: expect.stringContaining("`agy`"),
+    })
+  })
+
   test("startLogin throws when the CLI is missing", async () => {
     const harness = createHarness({ paths: { codex: null }, exec: signedOutExec })
     await harness.manager.refresh({ force: true })

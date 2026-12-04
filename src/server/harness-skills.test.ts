@@ -14,6 +14,7 @@ import {
   normalizeSkillDescription,
   parseFrontmatter,
   resolveSkillMentions,
+  scanAntigravitySkills,
   scanClaudeSkills,
   scanCodexSkills,
   scanCommandsRoot,
@@ -249,13 +250,13 @@ describe("filesystem scanners", () => {
     const skills = listGlobalSkills({ home })
     const byName = new Map(skills.map((skill) => [skill.name, skill]))
 
-    expect(byName.get("universal-skill")?.providers).toEqual(["codex", "cursor", "grok", "pi"])
+    expect(byName.get("universal-skill")?.providers).toEqual(["codex", "cursor", "grok", "antigravity", "pi"])
     expect(byName.get("claude-only")?.providers).toEqual(["claude"])
     expect(byName.get("cursor-only")?.providers).toEqual(["cursor"])
     expect(byName.get("grok-only")?.providers).toEqual(["grok"])
     expect(byName.get("codex-legacy")?.providers).toEqual(["codex"])
     // Duplicate name merges to one entry with the provider union + both paths.
-    expect(byName.get("everywhere")?.providers).toEqual(["claude", "codex", "cursor", "grok", "pi"])
+    expect(byName.get("everywhere")?.providers).toEqual(["claude", "codex", "cursor", "grok", "antigravity", "pi"])
     expect(byName.get("everywhere")?.paths).toHaveLength(2)
     // Sorted by name for a stable settings list.
     expect(skills.map((skill) => skill.name)).toEqual([...skills.map((skill) => skill.name)].sort())
@@ -272,6 +273,20 @@ describe("filesystem scanners", () => {
     const names = scanGrokSkills({ cwd: repo, home }).map((skill) => skill.name)
     expect(names).toContain("project-grok-skill")
     expect(names).toContain("user-grok-skill")
+    expect(names).toContain("shared-agents-skill")
+  })
+
+  test("scanAntigravitySkills reads project .agents and the user-level roots", () => {
+    const home = path.join(base, "home")
+    const repo = path.join(base, "repo")
+    mkdirSync(path.join(repo, ".git"), { recursive: true })
+    writeSkill(path.join(repo, ".agents", "skills"), "project-agents-skill")
+    writeSkill(path.join(home, ".gemini", "config", "skills"), "user-gemini-skill")
+    writeSkill(path.join(home, ".agents", "skills"), "shared-agents-skill")
+
+    const names = scanAntigravitySkills({ cwd: repo, home }).map((skill) => skill.name)
+    expect(names).toContain("project-agents-skill")
+    expect(names).toContain("user-gemini-skill")
     expect(names).toContain("shared-agents-skill")
   })
 

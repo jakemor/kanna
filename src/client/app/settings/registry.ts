@@ -169,7 +169,7 @@ export const SETTINGS_ROWS = defineRows({
   disablePreconfiguredMcp: {
     sectionId: "general",
     title: "Disable Pre-configured MCP Servers",
-    description: "Claude and Codex start without the MCP servers you set up outside Kanna: config files, plugins, claude.ai connectors and Codex apps. Kanna's own tools stay available. Applies to new turns. Cursor and Grok always load theirs.",
+    description: "Claude and Codex start without the MCP servers you set up outside Kanna: config files, plugins, claude.ai connectors and Codex apps. Kanna's own tools stay available. Applies to new turns. Cursor, Grok and Antigravity always load theirs.",
     keywords: ["mcp", "mcp servers", "connectors", "claude.ai", "plugins", "tools", "strict", "mcp.json", "config.toml", "codex", "claude"],
   },
   submitWhileRunning: {
@@ -263,6 +263,12 @@ export const SETTINGS_ROWS = defineRows({
     title: "Grok Build Defaults",
     description: "Defaults for new Grok Build chats.",
     keywords: ["grok", "xai", "model"],
+  },
+  antigravityDefaults: {
+    sectionId: "providers",
+    title: "Antigravity Defaults",
+    description: "Defaults for new Antigravity chats.",
+    keywords: ["antigravity", "agy", "google", "gemini", "model"],
   },
   piDefaults: {
     sectionId: "providers",

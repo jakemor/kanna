@@ -8,6 +8,7 @@ import {
   mergeCodexRateLimitPush,
   normalizeClaudeUsage,
   normalizeCodexRateLimits,
+  normalizeAntigravityUsage,
   normalizeGrokAccountUsage,
 } from "./usage-limits"
 
@@ -289,6 +290,33 @@ describe("mergeCodexRateLimitPush", () => {
   })
 })
 
+describe("normalizeAntigravityUsage", () => {
+  test("turns what is left of each bucket into what is used", () => {
+    const snapshot = normalizeAntigravityUsage([
+      {
+        name: "Gemini Models",
+        buckets: [
+          { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.75, resetTime: "2026-01-08T00:00:00Z" },
+          { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 1, resetTime: null },
+        ],
+      },
+    ], NOW)
+    expect(snapshot.status).toBe("ok")
+    expect(snapshot.windows).toEqual([
+      { id: "gemini-weekly", label: "Weekly · Gemini Models", usedPercent: 25, resetsAt: "2026-01-08T00:00:00Z", recordedAt: NOW, source: "on_demand" },
+      { id: "gemini-5h", label: "5-hour · Gemini Models", usedPercent: 0, resetsAt: null, recordedAt: NOW, source: "on_demand" },
+    ])
+  })
+
+  test("signed out reads as unavailable", () => {
+    expect(normalizeAntigravityUsage(null, NOW)).toMatchObject({
+      provider: "antigravity",
+      status: "unavailable",
+      detail: "Sign in to Antigravity to see usage limits.",
+    })
+  })
+})
+
 describe("normalizeGrokAccountUsage", () => {
   test("maps weekly product lanes and subscription tier", () => {
     const snapshot = normalizeGrokAccountUsage(
@@ -345,12 +373,13 @@ describe("UsageLimitsManager", () => {
     await manager.refresh()
 
     const snapshot = manager.getSnapshot()
-    expect(snapshot.providers.map((p) => p.provider)).toEqual(["claude", "codex", "cursor", "grok", "pi"])
+    expect(snapshot.providers.map((p) => p.provider)).toEqual(["claude", "codex", "cursor", "grok", "antigravity", "pi"])
     expect(snapshot.providers[0]?.status).toBe("ok")
     expect(snapshot.providers[1]?.status).toBe("ok")
     expect(snapshot.providers[2]?.status).toBe("unavailable")
     expect(snapshot.providers[3]?.status).toBe("unknown")
-    expect(snapshot.providers[4]?.status).toBe("not_applicable")
+    expect(snapshot.providers[4]?.status).toBe("unknown")
+    expect(snapshot.providers[5]?.status).toBe("not_applicable")
     expect(emitted).toBeGreaterThanOrEqual(2)
 
     const persisted = JSON.parse(await readFile(filePath, "utf8"))

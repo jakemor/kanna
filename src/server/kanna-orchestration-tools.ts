@@ -15,7 +15,7 @@ import { kannaCliCommand } from "./secrets"
  */
 
 const runOptions = {
-  provider: z.string().optional().describe("claude, codex, cursor, grok or pi. Defaults to the chat's own. get_context lists them."),
+  provider: z.string().optional().describe("claude, codex, cursor, grok, antigravity or pi. Defaults to the chat's own. get_context lists them."),
   model: z.string().optional().describe("A model id from get_context. Defaults to the chat's own when the provider is unchanged."),
   effort: z.string().optional().describe("Reasoning effort, where the provider has one."),
   planMode: z.boolean().optional().describe("Run read-only, to plan without editing. Always on when this chat is in plan mode."),
@@ -123,7 +123,7 @@ const updateChat = z.strictObject({
   archived: z.boolean().optional().describe("true puts the chat away; it does not stop a running turn. false brings it back."),
   showInSidebar: z.boolean().optional().describe("Lists the chat in the user's sidebar (true) or takes it out (false). Only for a sub-chat of this one: one it started or adopted. Pass it only when the user asks to see the chat in their sidebar, or to put it away there. It stays a sub-chat either way."),
   delegator: z.boolean().optional().describe("true makes the chat a delegator, which hands work to other chats; false makes it do its work itself. Takes effect on its next turn, which restarts its provider session."),
-  provider: z.string().optional().describe("claude, codex, cursor, grok or pi, for the chat's next turn. get_context lists them."),
+  provider: z.string().optional().describe("claude, codex, cursor, grok, antigravity or pi, for the chat's next turn. get_context lists them."),
   model: z.string().optional().describe("A model id from get_context, for the chat's next turn. Defaults to the chat's own when the provider is unchanged."),
   effort: z.string().optional().describe("Reasoning effort for the chat's next turn, one the model offers. get_context lists each provider's."),
   planMode: z.boolean().optional().describe("Run the chat's next turn read-only, to plan without editing. Always on when this chat is in plan mode."),

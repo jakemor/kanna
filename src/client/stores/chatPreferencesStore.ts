@@ -5,6 +5,7 @@ import {
   type ChatMode,
   type ChatNextRun,
   type ChatProviderPreferences,
+  type AntigravityModelOptions,
   type ClaudeModelOptions,
   type CodexModelOptions,
   type CursorModelOptions,
@@ -53,7 +54,10 @@ export type ComposerState = {
 export const NEW_CHAT_COMPOSER_ID = "__new__"
 
 export function normalizeDefaultProvider(value?: string): DefaultProviderPreference {
-  if (value === "claude" || value === "codex" || value === "cursor" || value === "grok" || value === "pi") return value
+  if (
+    value === "claude" || value === "codex" || value === "cursor"
+    || value === "grok" || value === "antigravity" || value === "pi"
+  ) return value
   return "last_used"
 }
 
@@ -269,7 +273,7 @@ interface ChatPreferencesState {
   setChatComposerModel: (chatId: string, model: string) => void
   setChatComposerModelOptions: (
     chatId: string,
-    modelOptions: Partial<ClaudeModelOptions> | Partial<CodexModelOptions> | Partial<CursorModelOptions> | Partial<PiModelOptions>
+    modelOptions: Partial<ClaudeModelOptions> | Partial<CodexModelOptions> | Partial<CursorModelOptions> | Partial<PiModelOptions> | Partial<AntigravityModelOptions>
   ) => void
   setChatComposerMode: (chatId: string, mode: ChatMode) => void
   /**

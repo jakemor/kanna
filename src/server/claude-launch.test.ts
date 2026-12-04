@@ -37,7 +37,7 @@ describe("projectFolderProblem", () => {
   })
 
   test("a missing folder is named", () => {
-    expect(projectFolderProblem("/nonexistent/Kanna/keyboard-ai")).toContain("/nonexistent/Kanna/keyboard-ai doesn't exist")
+    expect(projectFolderProblem("/nonexistent/projects/my-app")).toContain("/nonexistent/projects/my-app doesn't exist")
   })
 
   test("a file is not a folder", () => {
@@ -108,7 +108,7 @@ describe("withClaudeLaunchDiagnostics", () => {
     try {
       for await (const value of withClaudeLaunchDiagnostics(
         failing(),
-        { binaryPath: process.execPath, cwd: "/nonexistent/Kanna/keyboard-ai" },
+        { binaryPath: process.execPath, cwd: "/nonexistent/projects/my-app" },
         { log: (line) => logged.push(line) },
       )) seen.push(value)
     } catch (error) {
@@ -116,7 +116,7 @@ describe("withClaudeLaunchDiagnostics", () => {
     }
     expect(seen).toEqual([1])
     expect(caught?.message).toStartWith(SDK_LIBC_MESSAGE)
-    expect(caught?.message).toContain("cwd /nonexistent/Kanna/keyboard-ai (MISSING)")
+    expect(caught?.message).toContain("cwd /nonexistent/projects/my-app (MISSING)")
     expect(caught?.message).toContain(`host ${process.platform}/${process.arch}`)
     expect(caught?.message).toContain("spawn ENOENT")
     expect(logged).toHaveLength(1)

@@ -33,6 +33,8 @@ import type { ClientCommand } from "../shared/protocol"
 import { secretRequestHeading, type RequestSecretsToolResult } from "../shared/secrets"
 import { AsyncQueue } from "./async-queue"
 import { resolveClaudeExecutable } from "./claude-executable"
+import { projectFolderProblem, withClaudeLaunchDiagnostics } from "./claude-launch"
+import { LOG_PREFIX } from "../shared/branding"
 import { KannaToolRuntime, KannaToolEventFilter, type KannaToolHost } from "./kanna-tools"
 import type { KannaToolGateway } from "./kanna-tool-gateway"
 import { SecretsService } from "./secrets"
@@ -1133,6 +1135,13 @@ async function startClaudeSession(args: {
     } satisfies PermissionResult
   }
 
+  // A missing folder would surface as the SDK's "binary does not match this
+  // system's libc" (claude-launch.ts), so it's caught here, by name.
+  const folderProblem = projectFolderProblem(args.localPath)
+  if (folderProblem) {
+    console.warn(`${LOG_PREFIX} claude: not starting, ${folderProblem}`)
+    throw new Error(folderProblem)
+  }
   // The user's own `claude`, never the SDK's pinned copy (claude-executable.ts).
   const claudeExecutable = await resolveClaudeExecutable()
   if (!claudeExecutable.ok) throw new Error(claudeExecutable.message)
@@ -1180,13 +1189,13 @@ async function startClaudeSession(args: {
     // A readable version passed the minimum-version gate, and every CLI from
     // that version on echoes prompt ids. An override wrapper reports none.
     echoesPromptIds: claudeExecutable.version !== null,
-    stream: createClaudeHarnessStream(q, {
+    stream: withClaudeLaunchDiagnostics(createClaudeHarnessStream(q, {
       onCommandsChanged: (commands) => {
         commandsRef.current = commands
       },
       onRateLimitEvent: args.onRateLimitEvent,
       onTaskActivity: args.onSubagentActivity,
-    }),
+    }), { binaryPath: claudeExecutable.path, cwd: args.localPath }),
     getAccountInfo: async () => {
       try {
         return await q.accountInfo()

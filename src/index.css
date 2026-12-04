@@ -284,7 +284,7 @@
 
 /*
  * Tailwind's `animate-ping` at 1s would cost a compositor frame per display
- * refresh for every unread or waiting row. 24 steps is 24 fps, which reads
+ * refresh for every row waiting on the user. 24 steps is 24 fps, which reads
  * the same and lets the compositor idle between frames.
  */
 .kanna-ping {

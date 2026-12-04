@@ -27,7 +27,7 @@ export const TEXT_LINE_SLOT_CLASS = "flex h-[1lh] shrink-0 items-center"
 /**
  * The sidebar's status marks, one per thing a row can want: the brand spinner
  * while working, a grey one while waiting on work handed off, a blue ping
- * when waiting on the user, a green ping when unread. A chat's row draws them
+ * when waiting on the user, a steady green dot when unread. A chat's row draws them
  * (`renderChatStatusDot`), and anything else that marks a chat's state
  * draws the same ones, so they say the same thing the same way.
  *
@@ -46,7 +46,8 @@ export function StatusMark({ kind, label, enters = false }: { kind: StatusMarkKi
   const blue = kind === "waiting"
   return (
     <div role={label ? "img" : undefined} aria-label={label} className={cn("relative", STATUS_MARK_SLOT_CLASS, enters && "kanna-mark-enter")}>
-      <div className={cn("absolute size-2.5 rounded-full kanna-ping", blue ? "bg-blue-400/80" : "bg-emerald-400/80")} />
+      {/* Only waiting on the user pings: it is blocked until you answer. Unread can wait, so its dot holds still. */}
+      {blue ? <div className="absolute size-2.5 rounded-full bg-blue-400/80 kanna-ping" /> : null}
       <div className={cn("size-2.5 rounded-full ring-2 ring-muted/20 dark:ring-muted/50", blue ? "bg-blue-400" : "bg-emerald-400")} />
     </div>
   )

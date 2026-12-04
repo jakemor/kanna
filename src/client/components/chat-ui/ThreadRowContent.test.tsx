@@ -53,17 +53,18 @@ describe("renderChatStatusDot", () => {
     expect(renderDot({ ...baseChat, uncommittedWork: true })).toBeNull()
   })
 
-  test("unread renders a pinging green dot", () => {
+  test("unread renders a steady green dot", () => {
     const html = renderDot({ ...baseChat, unread: true })
 
     expect(html).toContain("bg-emerald-400")
-    expect(html).toContain("kanna-ping")
+    expect(html).not.toContain("kanna-ping")
   })
 
-  test("awaiting the user outranks unread", () => {
+  test("awaiting the user outranks unread, and pings", () => {
     const html = renderDot({ ...baseChat, status: "waiting_for_user", unread: true })
 
     expect(html).toContain("bg-blue-400")
+    expect(html).toContain("kanna-ping")
     expect(html).not.toContain("bg-emerald-400")
   })
 

@@ -100,11 +100,22 @@ const forkChat = z.strictObject({
   ...runOptions,
 })
 
+/**
+ * How a message lands on a chat that is busy. Required, with no default: an
+ * agent that never chose queued its follow-up behind a long turn when it
+ * meant to redirect that turn. Not every harness holds a model to the
+ * schema's required list, so the parse the runtime runs on every call
+ * refuses one without it, with this line. No quotes in it: it reaches the
+ * agent inside zod's JSON, where they would come out escaped.
+ */
+export const DELIVERY_REQUIRED = "delivery is required: queue waits for the chat's current turn to end, steer interrupts it to deliver now."
+
 const sendMessage = z.strictObject({
   chatId: z.string(),
   message: z.string().min(1),
   title: requiredTitle("send_message needs a title: the chat's current one to keep it for a follow-up on its work, or a new one if it takes on new work (prefer fork_chat for that).").describe("Required. For a follow-up on the chat's own work, pass its current title to keep it, or a sharper one. If the message takes the chat on to new work, the title must change to that work, but prefer fork_chat: a fork, titled for the new work, keeps each chat one timeline. Renames the chat before the message goes; only a sub-chat of this one, one it started or adopts (adopt). The result says whether it changed (titleChanged)."),
-  delivery: z.enum(["queue", "steer"]).optional().describe("queue (default) starts it now if the chat is idle and after its current turn otherwise. steer interrupts the current turn to deliver it now."),
+  // A wrong value keeps zod's own line, which names the two allowed.
+  delivery: z.enum(["queue", "steer"], { error: (issue) => issue.input === undefined ? DELIVERY_REQUIRED : undefined }).describe("Required. queue waits for the chat's current turn to end: for more work after the task in hand. steer interrupts that turn to deliver it now: for a message that changes or corrects what the chat is doing. An idle chat starts on it at once either way."),
   adopt: z.boolean().optional().describe("true adopts the chat: this chat becomes its parent, as if it had started it. Use it when you hand work to an existing chat and need the result. From this message on, its reply arrives here as a message when its turn ends, it is listed as this chat's sub-chat, and this chat is not finished while that reply is owed. It stays adopted: later messages need no flag, and there is no undo. It is still the user's chat: it stays in their sidebar, and stopping this chat does not stop it, only drops the reply it owes. A chat that had another parent is taken from it, and that parent is told no more results are coming. A chat above this one, in the chain of chats that started it, cannot be adopted. Leave it unset for a message that needs no answer."),
   showInSidebar: z.boolean().optional().describe("Lists the chat in the user's sidebar (true) or takes it out (false), once the message is sent. Only for a sub-chat of this one: one it started, or adopts with this message. Pass it only when the user asks to see the chat in their sidebar, or to put it away there. It stays a sub-chat either way."),
   ...runOptions,
@@ -210,7 +221,7 @@ export const ORCHESTRATION_TOOLS: readonly KannaToolDefinition[] = [
   },
   {
     name: "send_message",
-    description: "Send a message to another chat, as the user would: a follow-up on the work it is doing, with its title (required: unchanged, or sharpened). New work goes to a new chat (create_chat), or, when it needs a chat's context, to a fork of it (fork_chat): prefer that to reusing the chat under a new title. It starts a turn if the chat is idle and queues behind the current turn otherwise. A chat this one did not start sends nothing back when it finishes, unless this chat adopts it (adopt). To change a chat's settings without a message, use update_chat.",
+    description: "Send a message to another chat, as the user would: a follow-up on the work it is doing, with its title (required: unchanged, or sharpened). New work goes to a new chat (create_chat), or, when it needs a chat's context, to a fork of it (fork_chat): prefer that to reusing the chat under a new title. delivery (required) says how it lands on a busy chat: queue behind its current turn, or steer to interrupt that turn with it. A chat this one did not start sends nothing back when it finishes, unless this chat adopts it (adopt). To change a chat's settings without a message, use update_chat.",
     schema: sendMessage,
     async execute(input, context) {
       const { chatId, message, title, delivery, adopt, showInSidebar, ...run } = sendMessage.parse(input)

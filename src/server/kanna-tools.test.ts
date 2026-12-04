@@ -15,6 +15,7 @@ import { parseTranscriptMediaUrl, getTranscriptMediaDir, retargetEntryMediaUrls 
 import { EventStore } from "./event-store"
 import { splitTranscriptEntry } from "./transcript-payloads"
 import { MAX_ATTACHMENT_BYTES } from "./kanna-display-tools"
+import { DELIVERY_REQUIRED } from "./kanna-orchestration-tools"
 
 const visualization = { title: "Sales", html: '<svg aria-label="Sales"><text>Jan: 10, Feb: 20</text></svg>' }
 let testDataDir: string
@@ -241,7 +242,7 @@ describe("shared Kanna display tools", () => {
     // Refused, with a line that says what to pass, before anything runs.
     const { runtime } = setup()
     try {
-      const missing = await runtime.execute("send_message", { chatId: "other", message: "and the tests" })
+      const missing = await runtime.execute("send_message", { chatId: "other", message: "and the tests", delivery: "queue" })
       expect(missing).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("send_message needs a title") }] })
       const blank = await runtime.execute("fork_chat", { title: "  " })
       expect(blank).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("fork_chat needs a title") }] })
@@ -273,6 +274,30 @@ describe("shared Kanna display tools", () => {
     try {
       const missing = await runtime.execute("create_chat", { message: "go", title: "Lexer fix" })
       expect(missing).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("create_chat needs delegator: false for a chat that does the work itself, true for one that coordinates sub-chats of its own") }] })
+    } finally { runtime.abort() }
+  })
+
+  test("send_message makes the agent choose delivery, and says what each choice does", async () => {
+    const spec = kannaToolSpecs().find((tool) => tool.name === "send_message")!
+    const schema = spec.inputSchema as unknown as { required?: string[]; properties: Record<string, { enum?: string[]; description?: string }> }
+    expect(schema.required).toContain("delivery")
+    expect(schema.properties.delivery!.enum).toEqual(["queue", "steer"])
+    expect(schema.properties.delivery!.description).toStartWith("Required.")
+    expect(schema.properties.delivery!.description).toContain("for a message that changes or corrects what the chat is doing")
+    expect(spec.description).toContain("delivery (required)")
+
+    const { runtime } = setup()
+    try {
+      const missing = await runtime.execute("send_message", { chatId: "other", message: "and the tests", title: "Tests" })
+      expect(missing).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(DELIVERY_REQUIRED) }] })
+      // A wrong value is refused too, with zod's own line naming the two.
+      const wrong = await runtime.execute("send_message", { chatId: "other", message: "and the tests", title: "Tests", delivery: "later" })
+      expect(wrong.isError).toBe(true)
+      expect(wrong.content[0]!.text).not.toContain(DELIVERY_REQUIRED)
+      expect(wrong.content[0]!.text).toContain("steer")
+      // With it, the call gets past the schema to the orchestrator, which this runtime lacks.
+      const given = await runtime.execute("send_message", { chatId: "other", message: "and the tests", title: "Tests", delivery: "steer" })
+      expect(given.content[0]!.text).toContain("not available")
     } finally { runtime.abort() }
   })
 

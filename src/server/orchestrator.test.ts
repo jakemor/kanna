@@ -9,6 +9,7 @@ import { createChatCommands } from "./chat-commands"
 import { EventStore } from "./event-store"
 import type { HarnessEvent, HarnessTurn } from "./harness-types"
 import { KannaToolRuntime } from "./kanna-tools"
+import { DELIVERY_REQUIRED } from "./kanna-orchestration-tools"
 import { buildKannaSystemInstructions } from "./harness-instructions"
 import { buildKannaAgentId } from "./attribution"
 import { ChatOrchestrator, MAX_CHAT_DEPTH, MAX_LIVE_CHATS } from "./orchestrator"
@@ -766,6 +767,29 @@ describe("messages between chats", () => {
     const queued = await orchestrator.sendMessage(root, { chatId: other, message: "later" })
     await orchestrator.updateQueuedMessage({ chatId: other, queuedMessageId: queued.queuedMessageId!, action: "remove" })
     expect(store.getQueuedMessages(other)).toHaveLength(0)
+  })
+
+  test("the send_message tool makes the agent choose queue or steer, and does either", async () => {
+    const { orchestrator, codex, store, userChat } = await setup()
+    const root = await userChat()
+    const other = await userChat("something else")
+    const runtime = new KannaToolRuntime({ chatId: root, cwd: "/tmp", emit: async () => {}, requestInput: async () => ({}), orchestration: orchestrator })
+    const title = store.getChat(other)!.title
+    try {
+      const missing = await runtime.execute("send_message", { chatId: other, message: "later", title })
+      expect(missing).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(DELIVERY_REQUIRED) }] })
+      expect(store.getQueuedMessages(other)).toHaveLength(0)
+
+      const queued = await runtime.execute("send_message", { chatId: other, message: "later", title, delivery: "queue" })
+      expect(queued.isError).toBeUndefined()
+      expect(store.getQueuedMessages(other)).toHaveLength(1)
+      expect(codex.turnsFor(other)).toHaveLength(1)
+
+      const steered = await runtime.execute("send_message", { chatId: other, message: "stop, wrong branch", title, delivery: "steer" })
+      expect(JSON.parse(steered.content[0]!.text)).toMatchObject({ started: true })
+      await until(() => codex.turnsFor(other).length === 2)
+      expect(codex.turn(other).content).toContain("stop, wrong branch")
+    } finally { runtime.abort() }
   })
 })
 
@@ -2571,11 +2595,11 @@ describe("adopting", () => {
       requestInput: async () => ({}),
       orchestration: orchestrator,
     })
-    const refused = await runtime.execute("send_message", { chatId: other, message: "rebase", adopted: true })
+    const refused = await runtime.execute("send_message", { chatId: other, message: "rebase", delivery: "queue", adopted: true })
     expect(refused.isError).toBe(true)
     expect(store.getChat(other)).not.toHaveProperty("parentChatId")
 
-    const sent = await runtime.execute("send_message", { chatId: other, message: "rebase", adopt: true, title: store.getChat(other)!.title })
+    const sent = await runtime.execute("send_message", { chatId: other, message: "rebase", delivery: "queue", adopt: true, title: store.getChat(other)!.title })
     expect(JSON.parse(sent.content[0]!.text)).toMatchObject({ chatId: other, parentChatId: root, adopted: true })
     expect(store.getChat(other)).toMatchObject({ parentChatId: root, adopted: true, reportOwed: true })
   })
@@ -2789,9 +2813,9 @@ describe("sidebar visibility", () => {
     const source = await forkable(context)
     const forked = await call("fork_chat", { chatId: source, message: "go on", title: "Go on", showInSidebar: true })
     expect(store.getChat(forked.chatId)).not.toHaveProperty("hidden")
-    await call("send_message", { chatId: created.chatId, message: "more", title: "Audit", showInSidebar: false })
+    await call("send_message", { chatId: created.chatId, message: "more", title: "Audit", delivery: "queue", showInSidebar: false })
     expect(store.getChat(created.chatId)?.hidden).toBe(true)
-    expect(await call("send_message", { chatId: source, message: "hi", title: "x", showInSidebar: true })).toMatchObject({ error: expect.stringContaining("adopt") })
+    expect(await call("send_message", { chatId: source, message: "hi", title: "x", delivery: "queue", showInSidebar: true })).toMatchObject({ error: expect.stringContaining("adopt") })
     runtime.abort()
   })
 })

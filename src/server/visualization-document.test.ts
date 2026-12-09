@@ -3,7 +3,7 @@ import { Script, runInNewContext } from "node:vm"
 import { buildVisualizationDocument, VISUALIZATION_CONTENT_CSP } from "./visualization-document"
 import { VISUALIZATION_EXPAND_BUTTON, VISUALIZATION_INLINE_CAP, VISUALIZATION_MAX_HEIGHT } from "../shared/visualization"
 import { VISUALIZATION_CONTROLS_CSS, VISUALIZATION_CONTROLS_SCRIPT } from "../shared/visualization-controls"
-import { prepareVisualizationDocument, VISUALIZATION_BASE_SIZE_CSS, VISUALIZATION_HIDDEN_SCROLLBAR_CSS, VISUALIZATION_INLINE_CSS, VISUALIZATION_SHELL_FILL_CSS, VISUALIZATION_SHELL_FIT_CSS } from "../shared/visualization-host"
+import { prepareVisualizationDocument, VISUALIZATION_BASE_SIZE_CSS, VISUALIZATION_FULL_VIEW_MARKER, VISUALIZATION_HIDDEN_SCROLLBAR_CSS, VISUALIZATION_INLINE_CSS, VISUALIZATION_SHELL_FILL_CSS, VISUALIZATION_SHELL_FIT_CSS } from "../shared/visualization-host"
 
 async function parse(html: string) {
   const frames: Array<Record<string, string | null>> = []
@@ -178,7 +178,22 @@ describe("visualization document isolation", () => {
     const inline = prepareVisualizationDocument(saved, { appearance: 'light', variables: {} }, '')
     const inlineFrame = (await parse(inline)).frames[0]!.srcdoc!, fullFrame = (await parse(filled)).frames[0]!.srcdoc!
     expect(fullFrame).not.toContain(VISUALIZATION_INLINE_CSS)
-    expect(inlineFrame.replace(VISUALIZATION_INLINE_CSS, "")).toBe(fullFrame)
+    // And for the full view's marker, which only the full view has.
+    expect(inlineFrame.replace(VISUALIZATION_INLINE_CSS, "")).toBe(fullFrame.replace(VISUALIZATION_FULL_VIEW_MARKER, ""))
+  })
+
+  test("the full view says so on the page's root before any script, and inline does not", async () => {
+    const saved = buildVisualizationDocument('<div id="flow"></div>', 'Example', 360)
+    const theme = { appearance: 'light', variables: {} } as const
+    const full = decode((await parse(prepareVisualizationDocument(saved, theme, '', { fill: true }))).frames[0]!.srcdoc!)
+    const inline = decode((await parse(prepareVisualizationDocument(saved, theme, ''))).frames[0]!.srcdoc!)
+    const policy = /<meta http-equiv="Content-Security-Policy"[^>]*>/.exec(full)!
+    // First, ahead of the controls script and the canvas in it, which read it.
+    expect(full.slice(policy.index + policy[0].length).startsWith(`<script>${VISUALIZATION_FULL_VIEW_MARKER}${VISUALIZATION_CONTROLS_SCRIPT}</script>`)).toBe(true)
+    expect(inline).not.toContain(VISUALIZATION_FULL_VIEW_MARKER)
+    const root = { attributes: {} as Record<string, string>, setAttribute(name: string, value: string) { this.attributes[name] = value } }
+    runInNewContext(VISUALIZATION_FULL_VIEW_MARKER, { document: { documentElement: root } })
+    expect(root.attributes["data-kanna-view"]).toBe("full")
   })
 
   test("inline the page never scrolls, so the wheel and a swipe go on to the chat", async () => {
@@ -229,6 +244,8 @@ describe("visualization document isolation", () => {
     expect(await swift.text()).toContain(`static let controlsRules = #"${escaped}"#`)
     const script = VISUALIZATION_CONTROLS_SCRIPT.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
     expect(await swift.text()).toContain(`static let controlsScript = #"""\n${script}\n"""#`)
+    // And marks the full screen as the web marks its full view.
+    expect(await swift.text()).toContain(`static let fullViewMarker = "${VISUALIZATION_FULL_VIEW_MARKER}"`)
     // And holds the page in a row still, as the web does inline.
     expect(await swift.text()).toContain(`static let inlineRules = "${VISUALIZATION_INLINE_CSS}"`)
   })

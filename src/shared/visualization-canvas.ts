@@ -293,6 +293,17 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
     edges: edges.map(e => ({ from: e.from.id, to: e.to.id, label: e.label, style: e.style, arrow: e.arrow, points: e.points, labelAt: e.labelAt, labelW: e.labelW })),
     bounds: { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad },
   };
+};
+// How tall the viewport is. Inline, as tall as the diagram fitted to the
+// column's width, within 200 to 600px; one too wide to read fitted opens at
+// 90%, and gets the room for that. In the full view (room is the height left
+// from the canvas's top to the frame's bottom, less a margin) it takes all of
+// that, at least 320px: the pane is the canvas's to fill, and at the inline
+// height it sat fitted small over an empty pane.
+const canvasHeight = (bounds, width, inset, room) => {
+  if (Number.isFinite(room)) return Math.round(Math.max(320, room));
+  const k = Math.min(1, (width - inset) / bounds.w);
+  return Math.round(Math.max(200, Math.min(600, k >= 0.62 ? bounds.h * k : Math.min(480, bounds.h * 0.9))));
 };`
 
 /**
@@ -343,9 +354,9 @@ const CANVAS_CSS = [
 /**
  * `kanna.canvas(element, spec)`: the layout above, drawn and made to move.
  *
- * The viewport's height is the host's, from the diagram's shape and the
- * column's width: as tall as the diagram fitted to the width, within 200 to
- * 600px. It opens fitted, or, where fitting would shrink text past reading,
+ * The viewport's height is the host's (`canvasHeight`): inline, from the
+ * diagram's shape and the column's width; in the full view, the rest of the
+ * pane. It opens fitted, or, where fitting would shrink text past reading,
  * at 90% on the diagram's start with a minimap to show where the rest is.
  * Drag pans; a pinch, or a wheel with Ctrl or ⌘ (a trackpad pinch is one),
  * zooms. A plain wheel is the chat's: it scrolls on past, and a hint says
@@ -493,11 +504,19 @@ export const VISUALIZATION_CANVAS_SCRIPT = `(() => {
         apply();
       }
     };
-    // The viewport is as tall as the diagram fitted to the width, within
-    // reason. One too wide to read fitted opens at 90%, and gets the room for that.
+    // The full view is the host's to say (data-kanna-view="full", set before
+    // this runs), never guessed from the window. There only the page's last
+    // canvas grows to the bottom of the frame: one diagram to a pane, and the
+    // ones above it keep their inline height rather than each taking a pane.
+    const MARGIN = 16;
+    const grows = () => {
+      if (document.documentElement.getAttribute('data-kanna-view') !== 'full') return false;
+      const all = document.querySelectorAll('.kanna-canvas');
+      return all[all.length - 1] === element;
+    };
     const size = () => {
-      const b = s.layout.bounds, k = Math.min(1, ((element.clientWidth || 600) - INSET) / b.w);
-      view.style.height = Math.round(Math.max(200, Math.min(600, k >= 0.62 ? b.h * k : Math.min(480, b.h * 0.9)))) + 'px';
+      const room = grows() ? innerHeight - (view.getBoundingClientRect().top + scrollY) - MARGIN : NaN;
+      view.style.height = canvasHeight(s.layout.bounds, element.clientWidth || 600, INSET, room) + 'px';
     };
     const render = () => { draw(); size(); s.moved = false; open(); };
 
@@ -609,6 +628,17 @@ export const VISUALIZATION_CANVAS_SCRIPT = `(() => {
     }).observe(element);
     s.width = element.clientWidth;
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { const moved = s.moved; draw(); size(); if (moved) apply(); else open(); });
+    // The full view's pane can change height, and a canvas made after this one
+    // takes over growing: sized again once the page's scripts have run, at
+    // load, and whenever the frame resizes, refitted unless the reader has moved it.
+    const resized = () => {
+      const before = view.style.height;
+      size();
+      if (view.style.height !== before) { if (!s.moved) open(); else apply(); }
+    };
+    addEventListener('resize', resized);
+    addEventListener('load', resized);
+    requestAnimationFrame(resized);
     return { fit, update(next) { spec = next || {}; render(); } };
   };
 })();`

@@ -154,6 +154,36 @@ describe("canvasLayout", () => {
   })
 })
 
+const canvasHeight = new Function(`${VISUALIZATION_CANVAS_LAYOUT}; return canvasHeight`)() as (bounds: { w: number, h: number }, width: number, inset: number, room: number) => number
+
+describe("canvasHeight", () => {
+  const tall = { w: 900, h: 800 }
+  test("inline, as tall as the diagram fitted to the column, within 200 to 600", () => {
+    // 900 wide in 660 of column: fitted at 0.733, so 800 * 0.733 = 587.
+    expect(canvasHeight(tall, 700, 40, NaN)).toBe(587)
+    expect(canvasHeight({ w: 300, h: 100 }, 700, 40, NaN)).toBe(200)
+    expect(canvasHeight({ w: 400, h: 2000 }, 700, 40, NaN)).toBe(600)
+    // Too wide to read fitted: room for 90%, up to 480.
+    expect(canvasHeight({ w: 1600, h: 300 }, 320, 40, NaN)).toBe(270)
+  })
+
+  test("in the full view, the rest of the pane, however the diagram is shaped", () => {
+    // The screenshot's case: about 1,000px of pane under a 470px canvas.
+    expect(canvasHeight(tall, 1600, 40, 880)).toBe(880)
+    expect(canvasHeight({ w: 300, h: 100 }, 1600, 40, 880)).toBe(880)
+    expect(canvasHeight(tall, 1600, 40, 1400.4)).toBe(1400)
+    // A canvas far down a long page still gets a usable height.
+    expect(canvasHeight(tall, 1600, 40, 90)).toBe(320)
+  })
+
+  test("the script grows only the page's last canvas, and only when the host says it is the full view", () => {
+    expect(VISUALIZATION_CANVAS_SCRIPT).toContain("document.documentElement.getAttribute('data-kanna-view') !== 'full'")
+    expect(VISUALIZATION_CANVAS_SCRIPT).toContain("return all[all.length - 1] === element;")
+    expect(VISUALIZATION_CANVAS_SCRIPT).not.toMatch(/innerHeight\s*[<>]/)
+    expect(VISUALIZATION_CANVAS_SCRIPT).toContain("addEventListener('resize', resized)")
+  })
+})
+
 describe("kanna.canvas", () => {
   test("ships in the controls script, so old documents get it at load", () => {
     expect(VISUALIZATION_CONTROLS_SCRIPT).toContain(VISUALIZATION_CANVAS_SCRIPT)

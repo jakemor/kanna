@@ -34,6 +34,15 @@ export const VISUALIZATION_HIDDEN_SCROLLBAR_CSS = "html{scrollbar-width:none}htm
 export const VISUALIZATION_INLINE_CSS = "html,body{overflow:hidden!important}"
 
 /**
+ * For the page at full size, first in its head: says so on its root
+ * (`data-kanna-view="full"`) before any other script runs. The diagram canvas
+ * reads it to fill the pane rather than keep its inline height; a window's
+ * size says nothing about which view a page is in. The iOS app adds the same
+ * at full screen (`VisualizationSurface.fullViewMarker`).
+ */
+export const VISUALIZATION_FULL_VIEW_MARKER = "document.documentElement.setAttribute('data-kanna-view','full');"
+
+/**
  * For the shell, at load. A document saved under a higher cap sizes its
  * frame past what the host now gives the shell, and the shell clips: the end
  * of the page could not be scrolled to. Held to the shell's own height, the
@@ -61,8 +70,8 @@ const decodeAttribute = (value: string) => value.replaceAll("&quot;", '"').repla
  * copy to run is the only one, and this is the newest.
  */
 const CONTENT_POLICY = /<meta http-equiv="Content-Security-Policy"[^>]*>/
-const withControlsScript = (inner: string) => {
-  const script = `<script>${VISUALIZATION_CONTROLS_SCRIPT}</script>`
+const withControlsScript = (inner: string, fill: boolean) => {
+  const script = `<script>${fill ? VISUALIZATION_FULL_VIEW_MARKER : ""}${VISUALIZATION_CONTROLS_SCRIPT}</script>`
   const policy = CONTENT_POLICY.exec(inner)
   if (!policy) return inner.replace("</head>", `${script}</head>`)
   const at = policy.index + policy[0].length
@@ -88,7 +97,7 @@ export function prepareVisualizationDocument(html: string, theme: VisualizationT
     if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) parent.postMessage({type:'kanna:escape', repeat:event.repeat}, '*');
   });</script>`
   const prepared = html.replace(/\bsrcdoc="([^"]*)"/, (_, source: string) => {
-    const inner = withControlsScript(decodeAttribute(source).replace("</head>", `<style>${css}</style>${escape}<script>${VISUALIZATION_CAPTURE_SCRIPT}</script></head>`))
+    const inner = withControlsScript(decodeAttribute(source).replace("</head>", `<style>${css}</style>${escape}<script>${VISUALIZATION_CAPTURE_SCRIPT}</script></head>`), options.fill === true)
     return `srcdoc="${escapeAttribute(inner)}"`
   })
   // Browsers paint an opaque canvas when an iframe and its document disagree on

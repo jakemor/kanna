@@ -1,0 +1,172 @@
+import { describe, expect, test } from "bun:test"
+import { runInNewContext } from "node:vm"
+import { VISUALIZATION_CANVAS_LAYOUT, VISUALIZATION_CANVAS_SCRIPT } from "./visualization-canvas"
+import { VISUALIZATION_CONTROLS_SCRIPT } from "./visualization-controls"
+
+type Point = [number, number]
+interface Box { id: string, x: number, y: number, w: number, h: number, shape: string, lines: string[] }
+interface Path { from: string, to: string, points: Point[], label: string, labelAt?: Point, arrow: boolean, style: string }
+interface Layout { nodes: Box[], edges: Path[], bounds: { x: number, y: number, w: number, h: number } }
+
+// The very source the script ships with, run on its own, with text a fixed width per character.
+const canvasLayout = new Function(`${VISUALIZATION_CANVAS_LAYOUT}; return canvasLayout`)() as (spec: unknown, measure: (text: string, size: number, weight: number) => number) => Layout
+const measure = (text: string, size: number) => text.length * size * 0.55
+const layout = (spec: unknown) => canvasLayout(spec, measure)
+
+const halo = {
+  nodes: [
+    { id: "app", label: "App opens", sub: "app_launch" },
+    { id: "intro", label: "Intro" },
+    { id: "bell", label: "Bell page" },
+    { id: "gate", label: "Apple Pay set up?", shape: "diamond" },
+    { id: "safari", label: "Safari plans" },
+    { id: "inapp", label: "In-app plans" },
+    { id: "note", label: "Trial copy shown to everyone in this mock", shape: "note" },
+  ],
+  edges: [
+    { from: "app", to: "intro" },
+    { from: "intro", to: "bell" },
+    { from: "bell", to: "intro", label: "back" },
+    { from: "bell", to: "gate", label: "Try for $0.00" },
+    { from: "bell", to: "inapp", label: "Continue in app" },
+    { from: "gate", to: "safari", label: "Yes" },
+    { from: "gate", to: "inapp", label: "No" },
+    { from: "safari", to: "inapp", label: "back to app", style: "dashed", constraint: false },
+    { from: "intro", to: "note", style: "dotted" },
+  ],
+}
+
+const node = (l: Layout, id: string) => l.nodes.find(n => n.id === id)!
+const edge = (l: Layout, from: string, to: string) => l.edges.find(e => e.from === from && e.to === to)!
+const centre = (n: Box) => [n.x + n.w / 2, n.y + n.h / 2]
+
+describe("canvasLayout", () => {
+  test("lays a flow out in levels, a decision's branches side by side", () => {
+    const l = layout(halo)
+    const [app, intro, bell, gate, safari, inapp] = ["app", "intro", "bell", "gate", "safari", "inapp"].map(id => node(l, id))
+    // Each step a level below the one before it.
+    expect(app!.y).toBeLessThan(intro!.y)
+    expect(intro!.y).toBeLessThan(bell!.y)
+    expect(bell!.y).toBeLessThan(gate!.y)
+    // Both answers on one level, one each side of the question.
+    expect(safari!.y).toBe(inapp!.y)
+    expect(centre(safari!)[0]).toBeLessThan(centre(gate!)[0])
+    expect(centre(inapp!)[0]).toBeGreaterThan(centre(gate!)[0])
+    // The spine runs straight: the long edge from the bell page does not pull it aside.
+    expect(centre(bell!)[0]).toBeCloseTo(centre(gate!)[0]!)
+    expect(edge(l, "intro", "bell").points).toHaveLength(2)
+    expect(gate!.shape).toBe("diamond")
+  })
+
+  test("routes a back edge and a skip round the side, and a return path across", () => {
+    const l = layout(halo)
+    // Back up to the intro: out of the bell page's left side, round, into the intro's.
+    const back = edge(l, "bell", "intro").points
+    expect(Math.min(...back.map(p => p[0]))).toBeLessThan(node(l, "intro").x)
+    expect(back.at(-1)![0]).toBeCloseTo(node(l, "intro").x)
+    expect(back.at(-1)![1]).toBeCloseTo(centre(node(l, "intro"))[1]!)
+    // Clear of everything on the levels it passes, not of the whole diagram.
+    expect(Math.min(...back.map(p => p[0]))).toBeLessThan(Math.min(node(l, "intro").x, node(l, "bell").x))
+    // Past the question to the in-app plans: round the right, clear of the diamond.
+    const skip = edge(l, "bell", "inapp").points
+    const gate = node(l, "gate")
+    expect(Math.max(...skip.map(p => p[0]))).toBeGreaterThan(gate.x + gate.w)
+    expect(skip.at(-1)![0]).toBeCloseTo(node(l, "inapp").x + node(l, "inapp").w)
+    // A loose edge between the two answers goes straight across, with room for its label.
+    const across = edge(l, "safari", "inapp")
+    expect(across.points).toHaveLength(2)
+    expect(across.points[0]![1]).toBe(across.points[1]![1])
+    expect(node(l, "inapp").x - (node(l, "safari").x + node(l, "safari").w)).toBeGreaterThanOrEqual(measure("back to app", 13) + 12)
+    // The question's answers leave from its side corners.
+    const near = (p: Point, q: Point) => { expect(p[0]).toBeCloseTo(q[0]); expect(p[1]).toBeCloseTo(q[1]) }
+    near(edge(l, "gate", "safari").points[0]!, [gate.x, gate.y + gate.h / 2])
+    near(edge(l, "gate", "inapp").points[0]!, [gate.x + gate.w, gate.y + gate.h / 2])
+  })
+
+  test("keeps a note beside what it annotates, joined without an arrow", () => {
+    const l = layout(halo)
+    const note = node(l, "note"), intro = node(l, "intro")
+    expect(centre(note)[1]).toBeCloseTo(centre(intro)[1]!)
+    expect(note.x).toBeGreaterThan(intro.x + intro.w)
+    expect(edge(l, "intro", "note").arrow).toBe(false)
+    expect(note.lines.length).toBeGreaterThan(1)
+  })
+
+  test("every edge is orthogonal and every label sits on its edge", () => {
+    for (const direction of ["down", "right"]) {
+      const l = layout({ ...halo, direction })
+      for (const e of l.edges) {
+        for (let i = 1; i < e.points.length; i++) {
+          const [a, b] = [e.points[i - 1]!, e.points[i]!]
+          expect(a[0] === b[0] || a[1] === b[1]).toBe(true)
+        }
+        if (!e.label) continue
+        const on = e.points.slice(1).some((b, i) => {
+          const a = e.points[i]!
+          return Math.min(a[0], b[0]) <= e.labelAt![0] && e.labelAt![0] <= Math.max(a[0], b[0]) && Math.min(a[1], b[1]) <= e.labelAt![1] && e.labelAt![1] <= Math.max(a[1], b[1])
+        })
+        expect(on).toBe(true)
+      }
+      // The bounds hold every node.
+      for (const n of l.nodes) {
+        expect(n.x).toBeGreaterThanOrEqual(l.bounds.x)
+        expect(n.x + n.w).toBeLessThanOrEqual(l.bounds.x + l.bounds.w)
+      }
+    }
+  })
+
+  test("right runs the levels left to right", () => {
+    const l = layout({ ...halo, direction: "right" })
+    expect(node(l, "app").x).toBeLessThan(node(l, "intro").x)
+    expect(node(l, "bell").x).toBeLessThan(node(l, "gate").x)
+    expect(node(l, "safari").x).toBe(node(l, "inapp").x)
+    // A label between levels gets the room to be read.
+    expect(node(l, "gate").x - (node(l, "bell").x + node(l, "bell").w)).toBeGreaterThanOrEqual(measure("Try for $0.00", 13) + 12)
+  })
+
+  test("places nothing itself when every node has x and y, and routes between them", () => {
+    const l = layout({
+      nodes: [{ id: "a", label: "Client", x: 0, y: 0 }, { id: "b", label: "API", x: 300, y: 0 }, { id: "c", label: "Database", x: 300, y: 200 }],
+      edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "a", to: "c", via: [[60, 260]] }],
+    })
+    expect(node(l, "b")).toMatchObject({ x: 300, y: 0 })
+    expect(edge(l, "a", "b").points[0]).toEqual([node(l, "a").w, 20])
+    expect(edge(l, "b", "c").points[0]![1]).toBe(40)
+    // Through the waypoint, turning at right angles.
+    const via = edge(l, "a", "c").points
+    expect(via).toContainEqual([60, 260])
+    for (let i = 1; i < via.length; i++) expect(via[i - 1]![0] === via[i]![0] || via[i - 1]![1] === via[i]![1]).toBe(true)
+  })
+
+  test("drops what it cannot draw rather than failing", () => {
+    const l = layout({ nodes: [{ id: "a" }, { id: "a" }, null, { label: "no id" }], edges: [{ from: "a", to: "a" }, { from: "a", to: "missing" }, null] })
+    expect(l.nodes.map(n => n.id)).toEqual(["a"])
+    expect(l.edges).toEqual([])
+    expect(layout({}).nodes).toEqual([])
+  })
+
+  test("sizes a node to its label, and a decision to fit its words", () => {
+    const l = layout({ nodes: [{ id: "a", label: "Go" }, { id: "b", label: "A much longer label here" }, { id: "c", label: "Apple Pay set up on this iPhone?", shape: "diamond" }] })
+    expect(node(l, "a").w).toBe(88)
+    expect(node(l, "b").w).toBeGreaterThan(measure("A much longer label here", 14) + 30)
+    expect(node(l, "c").lines.length).toBe(2)
+    expect(node(l, "c").w).toBeGreaterThanOrEqual(Math.max(...node(l, "c").lines.map(line => measure(line, 14))) * 2)
+  })
+})
+
+describe("kanna.canvas", () => {
+  test("ships in the controls script, so old documents get it at load", () => {
+    expect(VISUALIZATION_CONTROLS_SCRIPT).toContain(VISUALIZATION_CANVAS_SCRIPT)
+    // No template slot left unfilled in the source a document runs.
+    expect(VISUALIZATION_CANVAS_SCRIPT).not.toContain("${")
+  })
+
+  test("survives the saved bootstrap assigning window.kanna after it", () => {
+    const window: Record<string, unknown> = {}
+    const document = { createElement: () => ({ getContext: () => ({}) }) }
+    runInNewContext(`${VISUALIZATION_CANVAS_SCRIPT}; window.kanna = { download() { return 'saved' } };`, { window, document, Element: class {} }, { filename: "canvas.js" })
+    const kanna = window.kanna as { canvas: unknown, download: () => string }
+    expect(typeof kanna.canvas).toBe("function")
+    expect(kanna.download()).toBe("saved")
+  })
+})

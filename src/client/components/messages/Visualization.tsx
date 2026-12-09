@@ -10,7 +10,7 @@ import { useOptionalAppDialog } from "../ui/app-dialog"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
 import { VisualizationMarkup } from "./VisualizationMarkup"
 import { VisualizationSaveDialog } from "./VisualizationSaveDialog"
-import { type VisualizationArtifact, VISUALIZATION_EXPAND_BUTTON, visualizationHeight, visualizationLink, visualizationDownload, visualizationWidthBucket } from "../../../shared/visualization"
+import { type VisualizationArtifact, VISUALIZATION_EXPAND_BUTTON, VISUALIZATION_INLINE_CAP, visualizationHeight, visualizationLink, visualizationDownload, visualizationWidthBucket } from "../../../shared/visualization"
 import { prepareVisualizationDocument, type VisualizationTheme } from "../../../shared/visualization-host"
 import { cssColorAlpha, isPngSignature } from "../../../shared/visualization-capture"
 
@@ -43,6 +43,18 @@ const CAPTURE_TIMEOUT_MS = 30_000
 /** Far past what the canvas limits allow a page to draw. */
 const CAPTURE_MAX_BYTES = 128 * 1024 * 1024
 
+/** How far up from the cut an inline page that runs past `VISUALIZATION_INLINE_CAP` fades out. */
+const CLIP_FADE_PX = 96
+
+/** The element the transcript scrolls in: the nearest ancestor that scrolls vertically. */
+function scrollParent(element: Element | null): HTMLElement | null {
+  for (let node = element?.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node)
+    if (overflowY === "auto" || overflowY === "scroll") return node
+  }
+  return null
+}
+
 /** The frame's page, drawn as a PNG (`shared/visualization-capture`). */
 export type VisualizationCapture = () => Promise<Blob>
 
@@ -64,6 +76,16 @@ function backdropColor(element: Element | null): string | undefined {
  * and at full size are the same frame, same sandbox, same document; only
  * what is around it differs.
  *
+ * Inline, the page never scrolls (`VISUALIZATION_INLINE_CSS`): the frame is
+ * its height, up to `VISUALIZATION_INLINE_CAP`. A page taller than that is
+ * cut there and fades out (`onClipChange` says so, for "Show all"). A page
+ * that changes height after it loads (a tab, a row opened) changes the
+ * frame's, and the reader's place is kept: with the frame's top above the
+ * top of the transcript's viewport, the transcript scrolls by the change, so
+ * what the reader is looking at below it stays put. Chromium's own scroll
+ * anchoring may already have done it, and Safari has none; the scroll is the
+ * difference still left, so it is right in both.
+ *
  * The frame starts at the height the page last measured at this width, in
  * this browser or another (`lib/visualization-heights`), and holds that box
  * while the document loads, so nothing under it moves when the page comes
@@ -74,10 +96,12 @@ function backdropColor(element: Element | null): string | undefined {
  * neither read nor recorded then: what a page reports there depends on the
  * pane's height, and says nothing about the transcript's frame.
  */
-function VisualizationFrame({ artifact, fill = false, onLoaded, onEscape, captureRef }: {
+function VisualizationFrame({ artifact, fill = false, onLoaded, onEscape, onClipChange, captureRef }: {
   artifact: VisualizationArtifact
   fill?: boolean
   onLoaded?: () => void
+  /** Inline, whether the page runs past the cap and is cut. */
+  onClipChange?: (clipped: boolean) => void
   /** Set to a way to draw the page as a PNG while the frame is mounted. */
   captureRef?: MutableRefObject<VisualizationCapture | null>
   /** Escape was pressed in the frame and the visualization had no use for it. */
@@ -93,11 +117,28 @@ function VisualizationFrame({ artifact, fill = false, onLoaded, onEscape, captur
   const [measured, setMeasured] = useState<number>()
   const [known, setKnown] = useState(() => rememberedVisualizationHeights(artifact.url))
   // What the message handler below reads: it is set up once, for the frame's life.
-  const live = useRef({ url: artifact.url, declared: artifact.height, fill, width, measured, known, loadedAt: 0, recordedBucket: 0 })
+  const live = useRef({ url: artifact.url, declared: artifact.height, fill, width, measured, known, shown: 0, loadedAt: 0, recordedBucket: 0 })
   Object.assign(live.current, { url: artifact.url, declared: artifact.height, fill, width, measured, known })
   const settleTimer = useRef<number | undefined>(undefined)
   const knownFor = useRef(artifact.url)
   const height = measured ?? (width === undefined ? null : pickVisualizationHeight(known, width)) ?? artifact.height
+  const shown = Math.min(height, VISUALIZATION_INLINE_CAP)
+  const clipped = !fill && height > VISUALIZATION_INLINE_CAP
+  live.current.shown = shown
+  /** Where the frame was, just before a height the page reported changed it. */
+  const before = useRef<{ scroller: HTMLElement; bottom: number; above: boolean } | null>(null)
+
+  useEffect(() => { onClipChange?.(clipped) }, [clipped, onClipChange])
+
+  // After the frame takes a new height and before it paints: keep what is below in place.
+  useLayoutEffect(() => {
+    const held = before.current
+    before.current = null
+    const element = box.current
+    if (!held || !element || !held.above) return
+    const shift = element.getBoundingClientRect().bottom - held.bottom
+    if (Math.abs(shift) >= 0.5) held.scroller.scrollTop += shift
+  }, [shown])
 
   // Before first paint, so the box is the right height from the start.
   useLayoutEffect(() => {
@@ -195,6 +236,11 @@ function VisualizationFrame({ artifact, fill = false, onLoaded, onEscape, captur
         const opening = next === state.declared && state.measured === undefined
           && state.width !== undefined && pickVisualizationHeight(state.known, state.width) !== null
         if (next === null || opening) return
+        const element = box.current, scroller = scrollParent(element)
+        if (!state.fill && element && scroller && Math.min(next, VISUALIZATION_INLINE_CAP) !== state.shown) {
+          const rect = element.getBoundingClientRect()
+          before.current = { scroller, bottom: rect.bottom, above: rect.top < scroller.getBoundingClientRect().top }
+        }
         setMeasured(next)
         window.clearTimeout(settleTimer.current)
         settleTimer.current = window.setTimeout(() => {
@@ -232,8 +278,13 @@ function VisualizationFrame({ artifact, fill = false, onLoaded, onEscape, captur
   }, [captureRef])
 
   if (failed) return <p role="alert" className="text-sm text-muted-foreground">This visualization could not be loaded.</p>
+  const fade = `linear-gradient(to bottom, #000 calc(100% - ${CLIP_FADE_PX}px), transparent)`
   return (
-    <div ref={box} className={fill ? "h-full min-w-0" : "min-w-0"} style={fill ? undefined : { height }}>
+    <div
+      ref={box}
+      className={fill ? "h-full min-w-0" : "min-w-0"}
+      style={fill ? undefined : clipped ? { height: shown, maskImage: fade, WebkitMaskImage: fade } : { height: shown }}
+    >
       {document ? (
         <iframe
           ref={frame}
@@ -261,11 +312,30 @@ function VisualizationFrame({ artifact, fill = false, onLoaded, onEscape, captur
  */
 export function Visualization({ artifact }: { artifact: VisualizationArtifact }) {
   const [loaded, setLoaded] = useState(false)
+  const [clipped, setClipped] = useState(false)
+  const expand = () => openViewer({ kind: "visualization", artifact }, { expanded: true })
   return (
     <div className="visualization relative min-w-0">
-      <VisualizationFrame artifact={artifact} onLoaded={() => setLoaded(true)} />
-      {loaded ? <VisualizationExpandButton onClick={() => openViewer({ kind: "visualization", artifact }, { expanded: true })} /> : null}
+      <VisualizationFrame artifact={artifact} onLoaded={() => setLoaded(true)} onClipChange={setClipped} />
+      {loaded ? <VisualizationExpandButton onClick={expand} /> : null}
+      {loaded && clipped ? <VisualizationShowAllButton onClick={expand} /> : null}
     </div>
+  )
+}
+
+/**
+ * Over the faded bottom of a page cut at `VISUALIZATION_INLINE_CAP`: the rest
+ * of it is in the full view, where it has the pane and may scroll.
+ */
+export function VisualizationShowAllButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="visualization-show-all absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground shadow-xs hover:bg-muted"
+    >
+      Show all
+    </button>
   )
 }
 

@@ -18,6 +18,22 @@ export const VISUALIZATION_BASE_SIZE_CSS = "html,body{font-size:16px}"
 export const VISUALIZATION_HIDDEN_SCROLLBAR_CSS = "html{scrollbar-width:none}html::-webkit-scrollbar{display:none}"
 
 /**
+ * For the page itself, inline: it never scrolls, and a wheel or a swipe over
+ * it goes on to the chat. The host sizes the frame to the page (up to
+ * `VISUALIZATION_INLINE_CAP`, past which it is cut and opens full size), so
+ * the page has nothing to scroll to. Written to scroll inside a box of its
+ * own height, an older page could not be scrolled past by the wheel, and
+ * bounced at its ends. Not at full size, where the frame is the pane and a
+ * page taller than it does scroll.
+ *
+ * Not `overscroll-behavior: none` as well: on the page inside the saved
+ * shell's frame it stopped the wheel at the frame, in Chromium, instead of
+ * passing it on to the chat (overscroll-behavior ends scroll chaining).
+ * `overflow: hidden` alone leaves the page nothing to scroll or bounce.
+ */
+export const VISUALIZATION_INLINE_CSS = "html,body{overflow:hidden!important}"
+
+/**
  * For the shell, at load. A document saved under a higher cap sizes its
  * frame past what the host now gives the shell, and the shell clips: the end
  * of the page could not be scrolled to. Held to the shell's own height, the
@@ -64,7 +80,7 @@ export function prepareVisualizationDocument(html: string, theme: VisualizationT
   // stylesheet. This sits after that and before anything authored. The font
   // is on :root, past an authored `html{font:inherit}`, for documents saved
   // before the saved stylesheet put it there.
-  const css = `${fontCss}:root{color-scheme:${theme.appearance};font-family:var(--font-sans);${variables}}html{-webkit-font-smoothing:antialiased}${VISUALIZATION_BASE_SIZE_CSS}${VISUALIZATION_HIDDEN_SCROLLBAR_CSS}${VISUALIZATION_CONTROLS_CSS}`
+  const css = `${fontCss}:root{color-scheme:${theme.appearance};font-family:var(--font-sans);${variables}}html{-webkit-font-smoothing:antialiased}${VISUALIZATION_BASE_SIZE_CSS}${VISUALIZATION_HIDDEN_SCROLLBAR_CSS}${options.fill ? "" : VISUALIZATION_INLINE_CSS}${VISUALIZATION_CONTROLS_CSS}`
   // A key pressed in the frame never reaches the page around it. Escape is
   // the page's way out of a pane, so one the visualization has no use for is
   // passed up. Heard last, so the page's own handlers answer it first.

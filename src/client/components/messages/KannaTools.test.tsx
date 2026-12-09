@@ -8,9 +8,9 @@ import type { TranscriptEntry } from "../../../shared/types"
 import { AttachmentsCard, DisplayToolMessage } from "./DisplayToolMessage"
 import { ToolPayloadProvider } from "./tool-payload-context"
 import { csvCell } from "./ChartTool"
-import { Visualization, VisualizationExpandButton, VisualizationFullView } from "./Visualization"
+import { Visualization, VisualizationExpandButton, VisualizationFullView, VisualizationShowAllButton } from "./Visualization"
 import { TooltipProvider } from "../ui/tooltip"
-import { VISUALIZATION_EXPAND_BUTTON } from "../../../shared/visualization"
+import { VISUALIZATION_EXPAND_BUTTON, VISUALIZATION_INLINE_CAP } from "../../../shared/visualization"
 import { displayAttachments, resolveChartKeys, type ChartToolPayload } from "../../../shared/display-tools"
 
 test("display tools render outside collapsed groups with chart and attachment cards", () => {
@@ -99,6 +99,30 @@ test("a visualization fits its content inline and fills the pane at full size", 
   expect(full).toContain('<div class="h-full p-4"><div class="h-full min-w-0">')
   expect(full).not.toContain("height:360px")
   expect(full).toContain(`data-viewer-body="true" class="min-h-0 flex-1 overflow-hidden"`)
+})
+
+test("inline, a page past the cap is cut there and fades, and full size it is not", () => {
+  const artifact = { url: "/api/chats/c/media/visualization-tall.html", title: "Whole flow", height: 1900 }
+  const inline = renderToStaticMarkup(<TooltipProvider><Visualization artifact={artifact} /></TooltipProvider>)
+  // No taller than the cap, so the page never needs to scroll in the transcript.
+  expect(inline).toContain(`height:${VISUALIZATION_INLINE_CAP}px`)
+  expect(inline).not.toContain("height:1900px")
+  expect(inline).toContain("mask-image:linear-gradient(to bottom, #000 calc(100% - 96px), transparent)")
+  const full = renderToStaticMarkup(<TooltipProvider><VisualizationFullView artifact={artifact} onClose={() => {}} /></TooltipProvider>)
+  expect(full).not.toContain("mask-image")
+  expect(full).not.toContain(`height:${VISUALIZATION_INLINE_CAP}px`)
+  // One short of the cap is shown whole, unfaded.
+  const short = renderToStaticMarkup(<TooltipProvider><Visualization artifact={{ ...artifact, height: 600 }} /></TooltipProvider>)
+  expect(short).toContain('class="min-w-0" style="height:600px"')
+  expect(short).not.toContain("mask-image")
+})
+
+test("Show all opens the rest, from the middle of the faded edge", () => {
+  let opened = false
+  const html = renderToStaticMarkup(<VisualizationShowAllButton onClick={() => { opened = true }} />)
+  expect(html).toContain(">Show all</button>")
+  expect(html).toContain("absolute bottom-3 left-1/2 -translate-x-1/2")
+  expect(opened).toBe(false)
 })
 
 test("visualizations stay inline between Markdown messages without a tool card", () => {

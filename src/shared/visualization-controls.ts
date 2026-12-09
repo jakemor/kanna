@@ -1,6 +1,8 @@
+import { VISUALIZATION_CANVAS_SCRIPT } from "./visualization-canvas"
+
 /**
  * The host's controls inside a visualization: the segmented control, the
- * tabs row and the dropdown. A model writes only their markup and the aria
+ * tabs row and the dropdown, and the diagram canvas (`visualization-canvas.ts`). A model writes only their markup and the aria
  * state it sets on click; the stylesheet and the script here do the rest.
  *
  * Both go into every document at publish, and are added again at load
@@ -268,4 +270,5 @@ export const VISUALIZATION_CONTROLS_SCRIPT = `(() => {
   addEventListener('load', () => { loaded = true; all('layout'); });
   document.fonts?.ready.then(() => all('layout'));
   fine.addEventListener('change', () => all('layout'));
-})();`
+})();
+${VISUALIZATION_CANVAS_SCRIPT}`

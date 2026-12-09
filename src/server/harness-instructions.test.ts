@@ -6,7 +6,7 @@ import { kannaCliCommand } from "./secrets"
 import { KANNA_TOOL_DESCRIPTION_LIMIT, KANNA_TOOL_NAMES, kannaToolSpecs } from "./kanna-tools"
 import { SHOW_VISUALIZATION_TOOL } from "./kanna-visualization-tool"
 import { KANNA_VISUALIZATION_CONTRACT, KANNA_VISUALIZATION_SKILL_INSTRUCTIONS, VISUALIZATION_DESIGN_WIDTH } from "./visualization-instructions"
-import { VISUALIZATION_EXPAND_BUTTON, VISUALIZATION_MAX_HEIGHT } from "../shared/visualization"
+import { VISUALIZATION_EXPAND_BUTTON, VISUALIZATION_INLINE_CAP, VISUALIZATION_MAX_HEIGHT } from "../shared/visualization"
 
 const AGENT_ID = "claude/claude-opus-5"
 
@@ -185,8 +185,14 @@ test("the tool is reached for by situation, for a diagram and a prototype as muc
   expect(prototypes).toContain("No title or subtitle")
   expect(prototypes).not.toContain("<h3>")
   expect(description).toContain("A prototype has no heading")
-  // Diagrams have guidance of their own.
-  for (const rule of ["inline SVG", "no library", "320px", "arrowheads", "--border", `${VISUALIZATION_MAX_HEIGHT}px`, "visible at rest"]) expect(diagrams).toContain(rule)
+  // Diagrams are drawn on the host's canvas, never stacked into cards, and
+  // since it pans they have no narrow layout of their own.
+  for (const rule of ["kanna.canvas(element, spec)", "never as a column of cards", "1 to 5 words", "shape: 'diamond'", "popover", "never a paragraph in the box", "branches side by side", "round the side", "opens it fitted", "pinch or Ctrl/⌘-scroll to zoom", "a plain scroll moves the chat", "write no narrow layout", "read at rest", "constraint: false"]) expect(diagrams).toContain(rule)
+  for (const gone of ["320px", "restack", "inline SVG", "HTML and CSS boxes"]) expect(diagrams).not.toContain(gone)
+  // The example a model copies is a canvas, with a decision and a legend.
+  expect(diagrams).toContain("<script>kanna.canvas(document.getElementById('flow'), {")
+  expect(diagrams).toContain("shape: 'diamond', kind: 'decision'")
+  expect(description).toContain("a diagram on the host's kanna.canvas")
   // And a prototype says when to step through directions and when to lay them side by side.
   expect(prototypes).toContain("kanna-segmented picker")
   // The version picker is centred, and the example a model copies does it.
@@ -199,7 +205,8 @@ test("the tool is reached for by situation, for a diagram and a prototype as muc
   expect(every).not.toContain("kanna-picker")
   expect(prototypes).toContain("side by side")
   expect(prototypes).toContain("wait for that choice")
-  expect(prototypes).toContain('<section id="stage" style="height:40px">')
+  expect(prototypes).toContain('<section id="stage"></section>')
+  expect(prototypes).not.toContain("one fixed height")
 })
 
 test("what holds for every kind is in the description and the session instructions alike", () => {
@@ -213,16 +220,20 @@ test("what holds for every kind is in the description and the session instructio
     expect(text).toContain("kanna-segmented")
     expect(text).toContain("kanna-tabs")
     expect(text).toContain("16px")
-    expect(text).toContain(`up to ${VISUALIZATION_MAX_HEIGHT}px`)
     expect(text).toContain("iOS")
     expect(text).toContain("One subject per visualization")
-    // Stated in both, strictly: nothing a reader does may move the conversation.
-    expect(text).toContain("must never change after")
-    expect(text).toContain("tallest state")
+    // Stated in both: height and scrolling are the host's. A page that
+    // scrolled inside its frame was a second scroll inside the chat's.
+    expect(text).toContain("Height and scrolling are the host's")
+    expect(text).toContain("nothing that scrolls inside it")
+    expect(text).toContain("no overflow:auto")
+    for (const gone of ["must never change after", "tallest state", `${VISUALIZATION_MAX_HEIGHT}px`, "fixed-height box"]) expect(text).not.toContain(gone)
   }
   // The rest is only in the session instructions, which no harness cuts short.
   expect(instructions).toContain(`${size}px expand button`)
-  expect(instructions).toContain("No interaction may grow or shrink it")
+  expect(instructions).toContain(`taller than ${VISUALIZATION_INLINE_CAP}px is cut there with "Show all"`)
+  expect(instructions).toContain("followed without moving what they are reading")
+  expect(instructions).toContain("The one scroll a page may have is a too-wide table's, sideways")
   expect(instructions).toContain("kanna:themechange")
   expect(instructions).toContain("touch-action: none")
   expect(instructions).not.toContain("<select aria-label")

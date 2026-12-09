@@ -1,10 +1,22 @@
 export const VISUALIZATION_TOOL_NAME = "show_visualization"
 export const VISUALIZATION_MAX_BYTES = 2 * 1024 * 1024
 /**
- * The tallest a frame gets, asked for or measured. Content past it scrolls
- * inside the frame. The iOS app has the same number (`VisualizationArtifact.maxHeight`).
+ * The tallest height a page's report, or an agent's declared height, is
+ * taken as. Saved shells clamp their reports to it too, so it cannot be
+ * lowered for them. The iOS app has the same number (`VisualizationArtifact.maxHeight`).
  */
 export const VISUALIZATION_MAX_HEIGHT = 2000
+
+/**
+ * The tallest a visualization stands in the transcript. Its page never
+ * scrolls there: a page that scrolled inside a frame inside the scrolling
+ * chat was a second scroll that took the wheel from the first, and
+ * overscrolled on its own. A taller page is cut at this height, faded, with
+ * "Show all" to open it full size, where it has the pane to itself. Under
+ * `VISUALIZATION_MAX_HEIGHT`, so a report clamped at that still reads as
+ * "taller than this". About a screen and a half of a laptop's chat.
+ */
+export const VISUALIZATION_INLINE_CAP = 1400
 
 /**
  * The expand button the web client lays over an inline visualization's

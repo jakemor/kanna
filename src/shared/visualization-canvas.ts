@@ -62,11 +62,15 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
     const node = { id: String(raw.id), label, lines, sub, detail: raw.detail == null ? '' : String(raw.detail), kind: raw.kind == null ? '' : String(raw.kind), shape, w, h, x: Number(raw.x), y: Number(raw.y) };
     nodes.push(node); byId.set(node.id, node);
   }
+  // What the layout leaves out, it says, in the page's console: the agent
+  // that wrote the spec is the one reading it.
+  const warn = message => { if (typeof console !== 'undefined' && console.warn) console.warn('kanna.canvas: ' + message); };
   const edges = [];
   for (const raw of Array.isArray(spec.edges) ? spec.edges : []) {
     if (!raw) continue;
     const from = byId.get(String(raw.from)), to = byId.get(String(raw.to));
-    if (!from || !to || from === to) continue;
+    if (!from || !to) { warn('edge ' + raw.from + ' -> ' + raw.to + ' skipped: no node with id ' + (from ? raw.to : raw.from)); continue; }
+    if (from === to) continue;
     const style = raw.style === 'dashed' || raw.style === 'dotted' ? raw.style : 'solid';
     const note = style === 'dotted' && (from.shape === 'note' || to.shape === 'note');
     const via = Array.isArray(raw.via) ? raw.via.filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])).map(p => [p[0], p[1]]) : [];
@@ -99,7 +103,11 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
     return orthogonal([side(e.from, out), ...e.via, side(e.to, into)], out === 'top' || out === 'bottom');
   };
 
+  // Placed by hand only when every node is: some with x and y and some
+  // without have no sensible meeting point, so the host lays them all out.
   const manual = nodes.length > 0 && nodes.every(n => Number.isFinite(n.x) && Number.isFinite(n.y));
+  const unplaced = nodes.filter(n => !Number.isFinite(n.x) || !Number.isFinite(n.y));
+  if (!manual && unplaced.length < nodes.length) warn('x and y ignored: ' + unplaced.map(n => n.id).join(', ') + ' have none, so every node is laid out automatically');
   // Edges between nodes already placed: side to facing side, one bend.
   const straight = () => {
     for (const e of edges) {
@@ -289,26 +297,26 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
   };
   const finite = () => nodes.every(n => Number.isFinite(n.x) && Number.isFinite(n.y)) &&
     edges.every(e => e.points.every(p => Number.isFinite(p[0]) && Number.isFinite(p[1])));
-  if (manual) straight();
-  else {
-    let placed = false;
-    try { layered(); placed = finite(); } catch {}
-    // A layout that fails, or yields a position that is not a number, must
-    // not leave every node piled at the origin: each gets a place of its own
-    // in the order given, one after another along the flow.
-    if (!placed) {
-      let at = 0;
-      for (const n of nodes) {
-        if (right) { n.x = at; n.y = 0; at += n.w + 56; } else { n.x = 0; n.y = at; at += n.h + 56; }
-      }
-      straight();
-    }
+  let placed = false;
+  try { if (manual) straight(); else layered(); placed = finite(); } catch (error) { warn('layout failed (' + (error && error.message) + '), drawn as a grid'); }
+  // A layout that fails, or yields a position that is not a number, must
+  // not leave every node piled at the origin: each gets a cell of its own in
+  // a grid, in the order given, with the edges drawn between them.
+  if (!placed) {
+    for (const e of edges) e.via = [];
+    const columns = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
+    const cw = Math.max(0, ...nodes.map(n => n.w)) + 64, ch = Math.max(0, ...nodes.map(n => n.h)) + 64;
+    nodes.forEach((n, i) => { n.x = (i % columns) * cw + (cw - 64 - n.w) / 2; n.y = Math.floor(i / columns) * ch; });
+    straight();
   }
 
   // A label sits on the first leg long enough to hold it, else the longest.
   for (const e of edges) {
     if (!e.label) continue;
-    e.labelW = Math.ceil(measure(e.label, 13, 400) + 12);
+    // Measured if it can be, else estimated: a label is never what keeps a diagram from drawing.
+    let width = NaN;
+    try { width = measure(e.label, 13, 400); } catch {}
+    e.labelW = Math.ceil((Number.isFinite(width) ? width : e.label.length * 7) + 12);
     let best = null, longest = null;
     for (let i = 1; i < e.points.length; i++) {
       const a = e.points[i - 1], b = e.points[i], length = Math.hypot(b[0] - a[0], b[1] - a[1]);

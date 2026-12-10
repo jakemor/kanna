@@ -215,6 +215,61 @@ describe("canvasLayout", () => {
     expect(node(l, "a").x).toBeLessThan(node(l, "b").x)
     expect(edge(l, "a", "b").points.length).toBeGreaterThan(1)
   })
+
+  // What the console hears while `run` runs.
+  const warnings = (run: () => void) => {
+    const heard: string[] = [], original = console.warn
+    console.warn = (message: string) => { heard.push(message) }
+    try { run() } finally { console.warn = original }
+    return heard
+  }
+
+  test("a cycle of plain edges, nothing marked loose, is broken for levels and drawn", () => {
+    const l = layout({
+      nodes: [{ id: "a", label: "Plan" }, { id: "b", label: "Build" }, { id: "c", label: "Test" }, { id: "d", label: "Ship" }],
+      edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "c", to: "a", label: "fails" }, { from: "c", to: "d" }],
+    })
+    apart(l)
+    expect(node(l, "a").y).toBeLessThan(node(l, "b").y)
+    expect(node(l, "c").y).toBeLessThan(node(l, "d").y)
+    // The edge that closes it goes back up, round the side.
+    const back = edge(l, "c", "a").points
+    expect(back[0]![1]).toBeGreaterThan(back.at(-1)![1])
+  })
+
+  test("an edge to a node that is not there is skipped, and the console says so", () => {
+    let l!: Layout
+    const heard = warnings(() => { l = layout({ nodes: [{ id: "a" }, { id: "b" }], edges: [{ from: "a", to: "b" }, { from: "b", to: "gone" }] }) })
+    expect(l.edges.map(e => e.to)).toEqual(["b"])
+    expect(heard).toEqual(["kanna.canvas: edge b -> gone skipped: no node with id gone"])
+    apart(l)
+  })
+
+  test("x and y on only some nodes: all are laid out, rather than some piled at the origin", () => {
+    let l!: Layout
+    const heard = warnings(() => {
+      l = layout({ nodes: [{ id: "a", x: 0, y: 0 }, { id: "b" }, { id: "c", x: 300, y: 0 }], edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }] })
+    })
+    apart(l)
+    expect(node(l, "a").y).toBeLessThan(node(l, "b").y)
+    expect(heard[0]).toContain("x and y ignored: b have none")
+  })
+
+  test("a layout that fails draws the nodes as a grid, edges and all", () => {
+    let calls = 0
+    // Fine while the nodes are sized, then failing inside the level layout.
+    const failing = (text: string, size: number) => { if (size === 13 && ++calls > 0) throw new Error("measure failed"); return measure(text, size) }
+    let l!: Layout
+    const ids = ["a", "b", "c", "d", "e"]
+    const heard = warnings(() => {
+      l = canvasLayout({ direction: "right", nodes: ids.map(id => ({ id })), edges: [{ from: "a", to: "b", label: "go" }, { from: "d", to: "e" }] }, (text, size) => size === 13 ? failing(text, size) : measure(text, size))
+    })
+    expect(heard.some(message => message.includes("drawn as a grid"))).toBe(true)
+    apart(l)
+    // Three to a row for five nodes: two rows, not one long line.
+    expect(new Set(l.nodes.map(n => n.y)).size).toBe(2)
+    expect(edge(l, "d", "e").points.length).toBeGreaterThan(1)
+  })
 })
 
 const canvasHeight = new Function(`${VISUALIZATION_CANVAS_LAYOUT}; return canvasHeight`)() as (bounds: { w: number, h: number }, width: number, inset: number, room: number) => number

@@ -100,7 +100,8 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
   };
 
   const manual = nodes.length > 0 && nodes.every(n => Number.isFinite(n.x) && Number.isFinite(n.y));
-  if (manual) {
+  // Edges between nodes already placed: side to facing side, one bend.
+  const straight = () => {
     for (const e of edges) {
       if (e.via.length) { e.points = viaPath(e); continue; }
       const a = e.from, b = e.to;
@@ -113,7 +114,8 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
         e.points = Math.abs(p[1] - q[1]) < 1 ? [p, [q[0], p[1]]] : [p, [mid, p[1]], [mid, q[1]], q];
       }
     }
-  } else {
+  };
+  const layered = () => {
     // Levels, in the abstract: m runs along the flow, c across it. Mapped to
     // x and y at the end, so one layout serves down and right.
     const ms = n => right ? n.w : n.h, cs = n => right ? n.h : n.w;
@@ -130,16 +132,37 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
     for (const n of nodes) if (!seen.get(n)) visit(n);
     const forward = edges.filter(e => e.constraint && !e.back);
     const hasPred = new Set(forward.map(e => e.to));
+    // A node reached only by a loose edge sits level with where it comes
+    // from, unless that would chase its own tail: in parent -> ... -> outbox
+    // -loose-> follower -loose-> parent, pulling parent level with follower
+    // pushed the whole chain a level down, which pulled follower down, and
+    // round again, until levels went empty and the layout came out NaN. A
+    // pull is kept only if its target cannot already reach its source.
+    const pulls = [];
+    const reaches = (from, goal) => {
+      const stack = [from], been = new Set([from]);
+      while (stack.length) {
+        const n = stack.pop();
+        if (n === goal) return true;
+        for (const e of forward) if (e.from === n && !been.has(e.to)) { been.add(e.to); stack.push(e.to); }
+        for (const e of pulls) if (e.from === n && !been.has(e.to)) { been.add(e.to); stack.push(e.to); }
+      }
+      return false;
+    };
+    for (const e of edges) if (!e.constraint && !e.note && !hasPred.has(e.to) && !reaches(e.to, e.from)) pulls.push(e);
     const rank = new Map(nodes.map(n => [n, 0]));
     for (let i = 0; i <= nodes.length; i++) {
       let changed = false;
       for (const e of forward) if (rank.get(e.to) < rank.get(e.from) + 1) { rank.set(e.to, rank.get(e.from) + 1); changed = true; }
-      // A node reached only by a loose edge sits level with where it comes from.
-      for (const e of edges) if (!e.constraint && !e.note && !hasPred.has(e.to) && rank.get(e.to) < rank.get(e.from)) { rank.set(e.to, rank.get(e.from)); changed = true; }
+      for (const e of pulls) if (rank.get(e.to) < rank.get(e.from)) { rank.set(e.to, rank.get(e.from)); changed = true; }
       if (!changed) break;
     }
     // A note sits on the level of what it annotates, after the rest.
     for (const e of edges) if (e.note) { const [note, other] = e.from.shape === 'note' ? [e.from, e.to] : [e.to, e.from]; rank.set(note, rank.get(other)); note.noteOf = other; }
+    // Levels numbered without gaps: an empty level has no thickness, and its
+    // -Infinity made every position after it NaN.
+    const used = [...new Set(rank.values())].sort((a, b) => a - b);
+    for (const n of nodes) rank.set(n, used.indexOf(rank.get(n)));
     const levels = [];
     for (const n of nodes) (levels[rank.get(n)] = levels[rank.get(n)] || []).push(n);
     for (let r = 0; r < levels.length; r++) levels[r] = (levels[r] || []).sort((a, b) => (a.shape === 'note') - (b.shape === 'note'));
@@ -263,6 +286,23 @@ export const VISUALIZATION_CANVAS_LAYOUT = String.raw`const canvasLayout = (spec
       if (right) { n.x = b.m0; n.y = b.c0; } else { n.x = b.c0; n.y = b.m0; }
     }
     for (const e of edges) e.points = e.via.length ? viaPath(e) : e.abstract.map(([c, m]) => right ? [m, c] : [c, m]);
+  };
+  const finite = () => nodes.every(n => Number.isFinite(n.x) && Number.isFinite(n.y)) &&
+    edges.every(e => e.points.every(p => Number.isFinite(p[0]) && Number.isFinite(p[1])));
+  if (manual) straight();
+  else {
+    let placed = false;
+    try { layered(); placed = finite(); } catch {}
+    // A layout that fails, or yields a position that is not a number, must
+    // not leave every node piled at the origin: each gets a place of its own
+    // in the order given, one after another along the flow.
+    if (!placed) {
+      let at = 0;
+      for (const n of nodes) {
+        if (right) { n.x = at; n.y = 0; at += n.w + 56; } else { n.x = 0; n.y = at; at += n.h + 56; }
+      }
+      straight();
+    }
   }
 
   // A label sits on the first leg long enough to hold it, else the longest.

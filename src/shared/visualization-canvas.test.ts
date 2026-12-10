@@ -152,6 +152,69 @@ describe("canvasLayout", () => {
     expect(node(l, "c").lines.length).toBe(2)
     expect(node(l, "c").w).toBeGreaterThanOrEqual(Math.max(...node(l, "c").lines.map(line => measure(line, 14))) * 2)
   })
+
+  // Every node apart: none overlaps another, so none is lost under one.
+  const apart = (l: Layout) => {
+    for (const n of l.nodes) for (const key of ["x", "y", "w", "h"] as const) expect(Number.isFinite(n[key])).toBe(true)
+    for (const e of l.edges) for (const p of e.points) expect(Number.isFinite(p[0]) && Number.isFinite(p[1])).toBe(true)
+    for (const key of ["x", "y", "w", "h"] as const) expect(Number.isFinite(l.bounds[key])).toBe(true)
+    for (const [i, a] of l.nodes.entries()) for (const b of l.nodes.slice(i + 1)) {
+      expect(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y).toBe(true)
+    }
+  }
+
+  test("a cycle closed by two loose edges, through a node no constraining edge touches", () => {
+    // The spec that drew every node piled on the origin: pulling the parent
+    // level with the follower pushed the chain down, which pulled the follower
+    // down, round and round, until the levels went empty and y came out NaN.
+    const l = layout({
+      nodes: [
+        { id: "parent", label: "Parent chat" },
+        { id: "stub", label: "Stub chat", sub: "hidden, remote: {peer, chatId}" },
+        { id: "follower", label: "Follower", sub: "long-polls the outbox" },
+        { id: "api", label: "/api/peer/*", sub: "bearer token from pairing" },
+        { id: "child", label: "Child chat", sub: "ordinary local chat" },
+        { id: "outbox", label: "Report outbox", sub: "saved to disk" },
+      ],
+      edges: [
+        { from: "parent", to: "stub", label: "create_chat(machine)" },
+        { from: "stub", to: "api", label: "POST /chats" },
+        { from: "api", to: "child" },
+        { from: "child", to: "outbox", label: "turn ends" },
+        { from: "outbox", to: "follower", style: "dashed", label: "GET /reports", constraint: false },
+        { from: "follower", to: "parent", style: "dashed", label: "report", constraint: false },
+      ],
+    })
+    apart(l)
+    const ids = ["parent", "stub", "api", "child", "outbox"]
+    for (let i = 1; i < ids.length; i++) expect(node(l, ids[i - 1]!).y).toBeLessThan(node(l, ids[i]!).y)
+    // The follower sits level with the outbox it polls, and the report goes back up round the side.
+    expect(node(l, "follower").y).toBe(node(l, "outbox").y)
+    const up = edge(l, "follower", "parent").points
+    expect(Math.min(...up.map(p => p[0]))).toBeLessThan(Math.min(...l.nodes.map(n => n.x)))
+  })
+
+  test("a node no edge ranks still gets a place of its own", () => {
+    const l = layout({
+      nodes: [{ id: "a", label: "A" }, { id: "b", label: "B" }, { id: "c", label: "C" }, { id: "d", label: "D" }],
+      edges: [{ from: "a", to: "b" }, { from: "c", to: "d", constraint: false }, { from: "d", to: "c", constraint: false }],
+    })
+    apart(l)
+  })
+
+  test("a layout that fails sets each node out in turn rather than piling them up", () => {
+    // A measure that throws once, inside the level layout (a label between levels, read only when the flow runs right).
+    let thrown = false
+    const flaky = (text: string, size: number) => {
+      if (size === 13 && !thrown) { thrown = true; throw new Error("measure failed") }
+      return measure(text, size)
+    }
+    const l = canvasLayout({ direction: "right", nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], edges: [{ from: "a", to: "b", label: "go" }, { from: "b", to: "c" }] }, flaky)
+    expect(thrown).toBe(true)
+    apart(l)
+    expect(node(l, "a").x).toBeLessThan(node(l, "b").x)
+    expect(edge(l, "a", "b").points.length).toBeGreaterThan(1)
+  })
 })
 
 const canvasHeight = new Function(`${VISUALIZATION_CANVAS_LAYOUT}; return canvasHeight`)() as (bounds: { w: number, h: number }, width: number, inset: number, room: number) => number

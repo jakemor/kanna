@@ -10,9 +10,13 @@ import type { AgentProvider } from "../shared/types"
  * started as a sub-chat is in no list either, so nobody may ever see the
  * question. The sender is an agent, so the answer is not to ask.
  *
- * This is the one list of the tools that stop a turn for the user. Every
- * such stop goes through `AgentCoordinator.requestToolInput`, and these are
- * the calls that reach it, by the name the provider's own model knows:
+ * The note asks; `requestToolInput` enforces. Every stop for the user goes
+ * through `AgentCoordinator.requestToolInput`, which refuses one in such a
+ * turn with `buildPromptRefusal`, so a tool missing from the list below is
+ * still refused, only not named in the note.
+ *
+ * This is the one list of the tools that stop a turn for the user, by the
+ * name the provider's own model knows:
  *
  * - claude: `canUseTool` in `agent.ts` holds `AskUserQuestion` and
  *   `ExitPlanMode` for the user. `EnterPlanMode` does not stop the turn, but
@@ -29,6 +33,8 @@ import type { AgentProvider } from "../shared/types"
  *   approval is not a tool either. Kanna raises it when the agent writes a
  *   plan that asks for feedback, and `skipPlanApproval` stops that.
  * - cursor, pi: none. Neither has a call that reaches the user.
+ * - every provider: Kanna's own `request_secrets` (`KANNA_USER_PROMPT_TOOLS`),
+ *   which waits on a form in the chat.
  *
  * A permission prompt is not here because none can happen: Claude's
  * `canUseTool` allows every other tool, Codex runs with `approvalPolicy:
@@ -36,8 +42,9 @@ import type { AgentProvider } from "../shared/types"
  * read-only mode, Antigravity's requests are all allowed by its adapter, and
  * Pi asks for nothing.
  *
- * A provider that gains a tool like these needs a line here, or its chats
- * can stall the chats that hand them work.
+ * A provider that gains a tool like these needs a line here, so the note
+ * names it. If its adapter does not go through `requestToolInput`, it also
+ * needs that, or its chats can stall the chats that hand them work.
  */
 export interface UserPromptTool {
   /** As the provider's model calls it. */
@@ -68,11 +75,21 @@ export interface AgentToAgentTurn {
   autoPlan: boolean
 }
 
-/** The tools of `USER_PROMPT_TOOLS` this turn's agent can reach. */
+/**
+ * Kanna's tools that wait on the user, the ones with `waitsForUser` in
+ * `KANNA_TOOLS`. Named here and not read from there, which would import the
+ * orchestrator back into itself; a test keeps the two lists the same.
+ */
+export const KANNA_USER_PROMPT_TOOLS: readonly string[] = ["request_secrets"]
+
+/** The tools of `USER_PROMPT_TOOLS` and `KANNA_USER_PROMPT_TOOLS` this turn's agent can reach. */
 export function userPromptToolsFor(turn: AgentToAgentTurn): string[] {
-  return USER_PROMPT_TOOLS[turn.provider]
-    .filter((tool) => !tool.only || turn[tool.only])
-    .map((tool) => tool.name)
+  return [
+    ...USER_PROMPT_TOOLS[turn.provider]
+      .filter((tool) => !tool.only || turn[tool.only])
+      .map((tool) => tool.name),
+    ...KANNA_USER_PROMPT_TOOLS,
+  ]
 }
 
 function listed(names: string[]) {
@@ -94,7 +111,9 @@ export function buildAgentToAgentNote(turn: AgentToAgentTurn): string {
   const tools = userPromptToolsFor(turn)
   return [
     "While you work on this message you are talking to an agent, and nobody is at the other end to answer a prompt.",
-    ...(tools.length > 0 ? [`Do not call ${listed(tools)}.`] : []),
+    `Do not call ${listed(tools)}: ${tools.length === 1 ? "it fails" : "they fail"} here.`,
+    // The same advice as `buildPromptRefusal`, which is what the agent reads
+    // when it calls one anyway.
     "Where you would ask, make the reasonable choice and say what you assumed in your reply. If you cannot go on, say what you need in your final reply and stop there.",
     // Read-only because the sender asked for it or is read-only itself. The
     // plan is still the job; only the approval step has nobody to take it.
@@ -104,4 +123,27 @@ export function buildAgentToAgentNote(turn: AgentToAgentTurn): string {
         ? ["If you plan first, put the plan in your reply and carry it out without waiting for approval, unless you were asked only for a plan."]
         : []),
   ].join(" ")
+}
+
+/**
+ * The error a tool that waits on the user returns in a turn another chat's
+ * agent started (`isAgentToAgent`): nobody is watching this chat, so the
+ * call would stall it, and the chat that sent the work with it.
+ * `AgentCoordinator.requestToolInput` refuses the call with this, and each
+ * provider's adapter hands it to the model as the tool's failure.
+ *
+ * The way on is the same at every level: the agent ends its turn with the
+ * question in its reply, which reaches the sender (as a report, for a
+ * sub-chat). The sender asks the user, or, when it was itself sent the work
+ * by another chat, is refused the same way and passes the question up.
+ */
+export function buildPromptRefusal(toolKind: string): string {
+  const sender = "Another chat sent you this work, and nobody is watching this chat"
+  if (toolKind === "request_secrets") {
+    return `${sender}, so nobody can enter secrets here. Ask that chat instead: name each secret you need and what it is for in your final reply, and end your turn. It can get them from the user. Once they are saved for this project, use them with \`kanna secret exec\`.`
+  }
+  if (toolKind === "exit_plan_mode") {
+    return `${sender}, so nobody can approve a plan here. Give the plan as your final reply and end your turn: that chat decides whether it goes ahead.`
+  }
+  return `${sender}, so nobody can answer this here. If you can go on without an answer, make the reasonable choice and say what you assumed in your reply. If not, ask that chat instead: put the question in your final reply and end your turn. It can ask the user and send you the answer.`
 }

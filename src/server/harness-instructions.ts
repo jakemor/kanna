@@ -29,6 +29,10 @@ export const KANNA_ORCHESTRATION_INSTRUCTIONS = [
   "- When the user stops this chat's turn while sub-chats it started are running, they choose whether those stop too. Adopted ones never do. Stop one yourself with `cancel_chat` when it is no longer needed.",
   "- A stopped chat holds its queue (`queuePaused`): nothing waiting in it starts until it is delivered with `update_queued_message` (action send_now), or another message is sent.",
   "- When a task needs credentials (API keys, tokens, passwords), ask with `request_secrets`. Never ask the user to paste one into the chat or to run the security command themselves. You never see the values: use them by name with `kanna secret exec KEY -- <command>`.",
+  // The parent's half of `buildPromptRefusal` (agent-to-agent.ts): a chat
+  // another chat sent work to is refused every prompt, so its questions
+  // arrive here in its report.
+  "- A chat working for another chat cannot reach the user: its questions, plan approvals and `request_secrets` fail, so it puts what it needs in its reply. When a report asks for something, ask the user, or, if another chat sent you this work, put it in your own reply. Then send the answer back with `send_message`.",
 ].join("\n")
 
 /**

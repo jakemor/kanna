@@ -1474,7 +1474,18 @@ export class CodexAppServerManager {
         }),
       })
 
-      const result = await pendingTurn.onToolRequest(toolRequest)
+      let result: unknown
+      try {
+        result = await pendingTurn.onToolRequest(toolRequest)
+      } catch (error) {
+        // Refused (`requestToolInput`, as in a turn another chat started).
+        // Codex has no way to fail this tool with a message: an error answer
+        // reaches the model as empty answers (`on_request_user_input_response`
+        // in codex-rs app-server). So the refusal goes back as the answer to
+        // each question, which the model does read.
+        const message = error instanceof Error ? error.message : String(error)
+        result = Object.fromEntries(request.params.questions.map((question) => [question.id, [message]]))
+      }
       this.writeMessage(context, {
         id: request.id,
         result: toToolRequestUserInputResponse(result, request.params.questions),

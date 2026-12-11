@@ -1893,6 +1893,67 @@ describe("CodexAppServerManager", () => {
     })
   })
 
+  test("a refused requestUserInput answers each question with the refusal, which the model reads", async () => {
+    const process = new FakeCodexProcess((message, child) => {
+      if (message.method === "initialize") {
+        child.writeServerMessage({ id: message.id, result: { userAgent: "codex-test" } })
+      } else if (message.method === "thread/start") {
+        child.writeServerMessage({
+          id: message.id,
+          result: { thread: { id: "thread-1" }, model: "gpt-5.4", reasoningEffort: "high" },
+        })
+      } else if (message.method === "turn/start") {
+        child.writeServerMessage({
+          id: message.id,
+          result: { turn: { id: "turn-1", status: "inProgress", error: null } },
+        })
+        child.writeServerMessage({
+          id: "req-1",
+          method: "item/tool/requestUserInput",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            itemId: "ask-1",
+            questions: [
+              { id: "runtime", header: "Runtime", question: "Which runtime?", isOther: false, isSecret: false, options: null },
+              { id: "region", header: "Region", question: "Which region?", isOther: false, isSecret: false, options: null },
+            ],
+          },
+        })
+      } else if (message.id === "req-1") {
+        child.writeServerMessage({
+          method: "turn/completed",
+          params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed", error: null } },
+        })
+      }
+    })
+
+    const manager = new CodexAppServerManager({
+      spawnProcess: () => process as never,
+    })
+    await manager.startSession({ chatId: "chat-1", cwd: "/tmp/project", model: "gpt-5.4", sessionToken: null })
+    const refusal = "Another chat sent you this work, so nobody can answer this here."
+    const turn = await manager.startTurn({
+      chatId: "chat-1",
+      model: "gpt-5.4",
+      content: "ask me",
+      planMode: false,
+      onToolRequest: async () => { throw new Error(refusal) },
+    })
+    await collectStream(turn.stream)
+
+    // An error answer would reach the model as empty answers.
+    expect(process.messages.find((message: any) => message.id === "req-1")).toEqual({
+      id: "req-1",
+      result: {
+        answers: {
+          runtime: { answers: [refusal] },
+          region: { answers: [refusal] },
+        },
+      },
+    })
+  })
+
   test("falls back to question text when requestUserInput answers are keyed by prompt text", async () => {
     const process = new FakeCodexProcess((message, child) => {
       if (message.method === "initialize") {

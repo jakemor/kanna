@@ -3,7 +3,7 @@ import { CLOUD_PEER_TOOLS_PATH, PEER_API_VERSION, PEER_CALLER_HEADER, PROXY_AUTH
 import { fakeControlPlane, startMachine, until, type TestMachine } from "./__fixtures__/peer-machines"
 import type { CloudRequestClass } from "./cloud/guard"
 import { EventStore } from "./event-store"
-import { createPeerHandler, peerLinkChatId, peerNotFound } from "./peer-handler"
+import { createPeerHandler, peerKeyedId, peerLinkChatId, peerNotFound } from "./peer-handler"
 
 /**
  * The worker's handler, called the way `server.ts` calls it: a request, its
@@ -377,6 +377,243 @@ describe("scope", () => {
     const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
     const response = await call(machine, "send_message", { chatId: created.chatId, message: "again", title: "Fix the build", delivery: "queue", model: "nope" })
     expect(response.status).toBe(400)
+  })
+})
+
+describe("a writing call that arrives twice", () => {
+  const KEY = "11111111-2222-4333-8444-555555555555"
+  const OTHER_KEY = "99999999-2222-4333-8444-555555555555"
+
+  /** The chats the caller has started here. */
+  function started(machine: TestMachine, caller = CALLER) {
+    return [...machine.store.state.chatsById.values()].filter((chat) => chat.createdByChatId === peerLinkChatId(caller, 0))
+  }
+
+  /** The same machine after a restart: a new process on the same files, remembering nothing. */
+  async function restart(plane: ReturnType<typeof fakeControlPlane>, machine: TestMachine) {
+    await machine.stop()
+    const rebooted = await startMachine(plane, machine.subdomain, { dataDir: machine.dataDir, projectDir: machine.projectDir })
+    cleanups.push(async () => rebooted.stop())
+    return rebooted
+  }
+
+  async function workerOn(plane: ReturnType<typeof fakeControlPlane>) {
+    const machine = await startMachine(plane, "studio")
+    cleanups.push(machine.cleanup)
+    return machine
+  }
+
+  test("create_chat with the same key makes one chat, and the repeat gets the first answer", async () => {
+    const machine = await worker()
+    const input = createInput(machine, { peerCallKey: KEY })
+    const first = await ok<{ chatId: string; appUrl: string }>(call(machine, "create_chat", input))
+    const second = await ok(call(machine, "create_chat", input))
+    expect(second).toEqual(first)
+    // The key fixes the chat's id, and never reaches the tool, whose schema would refuse it.
+    expect(first.chatId).toBe(peerKeyedId("chat", CALLER, KEY))
+    expect(first.chatId).toMatch(UUID)
+    expect(started(machine).map((chat) => chat.id)).toEqual([first.chatId])
+    expect(machine.codex.turnsFor(first.chatId)).toHaveLength(1)
+    expect(machine.prompts(first.chatId)).toHaveLength(1)
+    // One row pair in the audit log, with no key in it.
+    const rows = machine.entries(peerLinkChatId(CALLER, 0))
+    expect(rows.map((entry) => entry.kind)).toEqual(["tool_call", "tool_result"])
+    expect(JSON.stringify(rows)).not.toContain("peerCallKey")
+
+    // Another key is another call.
+    const third = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { peerCallKey: OTHER_KEY })))
+    expect(third.chatId).not.toBe(first.chatId)
+    expect(started(machine)).toHaveLength(2)
+  })
+
+  test("two tries of one create_chat at once make one chat", async () => {
+    const machine = await worker()
+    const input = createInput(machine, { peerCallKey: KEY })
+    const [first, second] = await Promise.all([call(machine, "create_chat", input), call(machine, "create_chat", input)])
+    const one = await ok<{ chatId: string }>(first)
+    expect(await ok<{ chatId: string }>(second)).toEqual(one)
+    expect(started(machine)).toHaveLength(1)
+    expect(machine.codex.turnsFor(one.chatId)).toHaveLength(1)
+  })
+
+  test("a key is one caller's: the same key from another machine is another chat", async () => {
+    const machine = await worker()
+    const mine = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { peerCallKey: KEY })))
+    const theirs = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { peerCallKey: KEY }), { caller: "other-main" }))
+    expect(theirs.chatId).not.toBe(mine.chatId)
+    expect(machine.store.getChat(theirs.chatId)?.createdByChatId).toBe(peerLinkChatId("other-main", 0))
+  })
+
+  test("create_chat repeated after this machine restarted finds the chat it made, and starts nothing", async () => {
+    const plane = fakeControlPlane()
+    const machine = await workerOn(plane)
+    const input = createInput(machine, { peerCallKey: KEY })
+    const first = await ok<{ chatId: string; appUrl: string; title: string }>(call(machine, "create_chat", input))
+
+    const rebooted = await restart(plane, machine)
+    const again = await ok<{ chatId: string; appUrl: string; title: string }>(call(rebooted, "create_chat", input))
+    expect(again).toMatchObject({ chatId: first.chatId, appUrl: first.appUrl, title: "Fix the build" })
+    expect(started(rebooted).map((chat) => chat.id)).toEqual([first.chatId])
+    // No second message and no turn of its own: the first try's is the chat's history.
+    expect(rebooted.prompts(first.chatId)).toHaveLength(1)
+    expect(rebooted.codex.turnsFor(first.chatId)).toEqual([])
+    expect(rebooted.entries(peerLinkChatId(CALLER, 0)).filter((entry) => entry.kind === "tool_call")).toHaveLength(1)
+  })
+
+  test("a chat made just before a crash, with its message never sent, gets the message from the repeat", async () => {
+    const machine = await worker()
+    // The link chat exists already, as after any earlier call.
+    await ok(call(machine, "create_chat", createInput(machine, { title: "Earlier", peerCallKey: OTHER_KEY })))
+    const linkId = peerLinkChatId(CALLER, 0)
+    // What the store holds when the process died between making the chat and sending to it.
+    const chatId = peerKeyedId("chat", CALLER, KEY)
+    await machine.store.createChat(machine.project.id, { createdByChatId: linkId }, { chatId })
+    expect(machine.prompts(chatId)).toEqual([])
+
+    const answer = await ok<{ chatId: string; appUrl: string; status: string }>(call(machine, "create_chat", createInput(machine, { peerCallKey: KEY })))
+    expect(answer).toMatchObject({ chatId, status: "running", appUrl: `https://studio.kanna.sh/chat/${chatId}` })
+    expect(started(machine)).toHaveLength(2)
+    expect(machine.prompts(chatId)).toMatchObject([{ content: "fix the build", source: { kind: "agent", chatId: linkId } }])
+    await until(() => machine.codex.hasOpenTurn(chatId), "the turn the repeat started")
+
+    // And once it has its message, another repeat sends nothing more.
+    const rebootless = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { peerCallKey: KEY })))
+    expect(rebootless.chatId).toBe(chatId)
+    expect(machine.prompts(chatId)).toHaveLength(1)
+  })
+
+  test("a key whose chat was deleted is not found, and makes no chat again", async () => {
+    const plane = fakeControlPlane()
+    const machine = await workerOn(plane)
+    const input = createInput(machine, { peerCallKey: KEY })
+    const first = await ok<{ chatId: string }>(call(machine, "create_chat", input))
+    await machine.commands.delete(first.chatId)
+    await machine.store.compact()
+
+    const rebooted = await restart(plane, machine)
+    expect(rebooted.store.state.chatsById.has(first.chatId)).toBe(false)
+    await expectNotFound(call(rebooted, "create_chat", input))
+    expect(started(rebooted)).toEqual([])
+  })
+
+  test("send_message with the same key is delivered once, and the repeat gets the first answer", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const message = { chatId: created.chatId, message: "and the tests", title: "Fix the build", delivery: "queue", peerCallKey: KEY }
+    const first = await ok(call(machine, "send_message", message))
+    const second = await ok(call(machine, "send_message", message))
+    expect(second).toEqual(first)
+    expect(first).toMatchObject({ chatId: created.chatId, started: false })
+    expect(machine.store.getQueuedMessages(created.chatId)).toHaveLength(1)
+
+    // At once, too.
+    const both = { ...message, message: "and the docs", peerCallKey: OTHER_KEY }
+    await Promise.all([ok(call(machine, "send_message", both)), ok(call(machine, "send_message", both))])
+    expect(machine.store.getQueuedMessages(created.chatId).map((queued) => queued.content)).toEqual(["and the tests", "and the docs"])
+    // A row pair per message, not per try.
+    const sends = machine.entries(peerLinkChatId(CALLER, 0)).filter((entry) => entry.kind === "tool_call" && entry.tool.toolName === "send_message")
+    expect(sends).toHaveLength(2)
+  })
+
+  test("send_message repeated after this machine restarted is answered from the audit rows, and not sent again", async () => {
+    const plane = fakeControlPlane()
+    const machine = await workerOn(plane)
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const message = { chatId: created.chatId, message: "and the tests", title: "Fix the build", delivery: "queue", peerCallKey: KEY }
+    const first = await ok<Record<string, unknown>>(call(machine, "send_message", message))
+    const refusedInput = { ...message, model: "nope", peerCallKey: OTHER_KEY }
+    const refused = await call(machine, "send_message", refusedInput)
+    expect(refused.status).toBe(400)
+    const refusal = await refused.json()
+
+    const rebooted = await restart(plane, machine)
+    const queuedAfterBoot = rebooted.store.getQueuedMessages(created.chatId).length
+    const promptsAfterBoot = rebooted.prompts(created.chatId).length
+    const again = await ok<Record<string, unknown>>(call(rebooted, "send_message", message))
+    // What the first try answered, as the rows kept it.
+    expect(again).toEqual(first)
+    expect(rebooted.store.getQueuedMessages(created.chatId)).toHaveLength(queuedAfterBoot)
+    expect(rebooted.prompts(created.chatId)).toHaveLength(promptsAfterBoot)
+    expect(rebooted.prompts(created.chatId).filter((entry) => entry.kind === "user_prompt" && entry.content === "and the tests").length
+      + rebooted.store.getQueuedMessages(created.chatId).filter((queued) => queued.content === "and the tests").length).toBe(1)
+
+    // A refusal is remembered as one.
+    const refusedAgain = await call(rebooted, "send_message", refusedInput)
+    expect(refusedAgain.status).toBe(400)
+    expect(await refusedAgain.json()).toEqual(refusal)
+  })
+
+  test("send_message cut off by a crash mid-delivery is not sent again, and says it may not have arrived", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const linkId = peerLinkChatId(CALLER, 0)
+    // The call's row is written and the process dies before the result's.
+    const callRow = machine.entries(linkId).find((entry) => entry.kind === "tool_call")!
+    await machine.store.appendMessage(linkId, { ...callRow, _id: peerKeyedId("call", CALLER, KEY) })
+
+    const response = await call(machine, "send_message", {
+      chatId: created.chatId, message: "and the tests", title: "Fix the build", delivery: "queue", peerCallKey: KEY,
+    })
+    expect(response.status).toBe(409)
+    expect((await response.json() as { error: string }).error).toBe(
+      "studio restarted while this message was being delivered, so it may not have arrived. Read the chat before sending it again.",
+    )
+    expect(machine.store.getQueuedMessages(created.chatId)).toEqual([])
+    expect(machine.prompts(created.chatId)).toHaveLength(1)
+  })
+
+  test("an answer that has aged out of memory is still settled from the store", async () => {
+    const machine = await worker()
+    let clock = 1_000_000
+    const handle = createPeerHandler({
+      store: machine.store,
+      orchestrator: machine.orchestrator,
+      commands: machine.commands,
+      identity: () => machine.identity,
+      machineName: "studio",
+      push: () => {},
+      now: () => clock,
+    })
+    const aged = { handle, identity: machine.identity }
+    const input = createInput(machine, { peerCallKey: KEY })
+    const first = await ok<{ chatId: string }>(call(aged, "create_chat", input))
+    const message = { chatId: first.chatId, message: "and the tests", title: "Fix the build", delivery: "queue", peerCallKey: OTHER_KEY }
+    const sent = await ok(call(aged, "send_message", message))
+
+    clock += 2 * 60 * 60_000
+    expect((await ok<{ chatId: string }>(call(aged, "create_chat", input))).chatId).toBe(first.chatId)
+    expect(await ok<Record<string, unknown>>(call(aged, "send_message", message))).toEqual(sent)
+    expect(started(machine)).toHaveLength(1)
+    expect(machine.store.getQueuedMessages(first.chatId)).toHaveLength(1)
+  })
+
+  test("a key that is not one is refused before anything runs", async () => {
+    const machine = await worker()
+    for (const peerCallKey of ["short", 7, "has spaces in it, and more", "../../etc/passwd-0000"]) {
+      const response = await call(machine, "create_chat", createInput(machine, { peerCallKey }))
+      expect(response.status).toBe(400)
+      expect((await response.json() as { error: string }).error).toContain("peerCallKey")
+    }
+    expect(machine.store.state.chatsById.size).toBe(0)
+  })
+
+  test("a call with no key runs every time, as before", async () => {
+    const machine = await worker()
+    const first = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const second = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    expect(second.chatId).not.toBe(first.chatId)
+  })
+
+  test("cancel_chat needs no key: a second stop of a stopped chat changes nothing", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const first = await ok<{ status: string }>(call(machine, "cancel_chat", { chatId: created.chatId }))
+    const entriesAfterFirst = machine.entries(created.chatId).length
+    const second = await ok<{ status: string }>(call(machine, "cancel_chat", { chatId: created.chatId }))
+    expect(first.status).toBe("cancelled")
+    expect(second.status).toBe("cancelled")
+    expect(machine.entries(created.chatId)).toHaveLength(entriesAfterFirst)
+    expect(machine.store.getChat(created.chatId)?.lastTurnOutcome).toBe("cancelled")
   })
 })
 

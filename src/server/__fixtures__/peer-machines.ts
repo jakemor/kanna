@@ -103,6 +103,14 @@ export class FakeCodex {
     turn.events.finish()
   }
 
+  /** Ends the turn well with nothing said. */
+  finishSilently(chatId: string) {
+    const turn = this.turn(chatId)
+    turn.events.push({ type: "transcript", entry: timestamped({ kind: "result", subtype: "success", isError: false, durationMs: 0, result: "" }) })
+    turn.open = false
+    turn.events.finish()
+  }
+
   fail(chatId: string, message: string) {
     const turn = this.turn(chatId)
     turn.events.push({ type: "transcript", entry: timestamped({ kind: "result", subtype: "error", isError: true, durationMs: 0, result: message }) })
@@ -136,6 +144,11 @@ export function fakeControlPlane() {
     main: null as string | null,
     /** Set to answer every forward with this status, as kanna.sh does for a target it cannot reach. */
     forwardStatus: null as number | null,
+    /**
+     * How many answers to each tool to lose on the way back: the target runs
+     * the call, and the caller gets a 504 as if the answer never came.
+     */
+    lostAnswers: new Map<string, number>(),
     fleetCalls: 0,
     machines,
     forwards,
@@ -191,6 +204,11 @@ export function fakeControlPlane() {
         },
         body: JSON.stringify(body),
       }), forwardUrl, "proxied")
+      const toLose = plane.lostAnswers.get(tool) ?? 0
+      if (toLose > 0) {
+        plane.lostAnswers.set(tool, toLose - 1)
+        return record(Response.json({ error: "Gateway timeout" }, { status: 504 }))
+      }
       return record(response)
     }) as typeof fetch,
   }

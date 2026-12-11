@@ -18,6 +18,11 @@
  * they are refused every prompt for the user (`requestToolInput`). The link
  * chat's transcript is the audit log: one row per chat started, messaged or
  * stopped.
+ *
+ * A call that starts a chat or sends a message can arrive twice: the caller
+ * retries when no answer reached it, and the first try may have landed. Each
+ * such call carries a key (`PEER_CALL_KEY_FIELD`), and a key runs once. See
+ * `once`, and the two tools below for what holds across a restart.
  */
 
 import { createHash } from "node:crypto"
@@ -30,6 +35,7 @@ import type { EventStore } from "./event-store"
 import { ORCHESTRATION_TOOLS } from "./kanna-orchestration-tools"
 import { KannaToolRuntime, type KannaToolDefinition } from "./kanna-tools"
 import type { ChatOrchestrator } from "./orchestrator"
+import { PEER_CALL_KEY_FIELD } from "./peer-client"
 
 /** Every path the handler owns. A request under it never reaches another route. */
 export const PEER_PATH_PREFIX = "/api/peer/"
@@ -39,6 +45,19 @@ const MAX_BODY_BYTES = 1024 * 1024
 
 const WRITE_TOOLS = ["create_chat", "send_message", "cancel_chat"] as const
 type WriteTool = typeof WRITE_TOOLS[number]
+
+/** What a call's key may be: the caller sends a UUID. */
+const CALL_KEY = /^[0-9A-Za-z-]{16,64}$/
+/**
+ * How long a keyed call's answer is kept in memory for a repeat. The caller
+ * retries within a minute or two of a try (a request's deadline plus its
+ * longest wait), so this is far past any repeat that finds this process
+ * still up. One that comes later, or after a restart, is settled from what
+ * the store holds.
+ */
+const ANSWER_TTL_MS = 60 * 60_000
+/** Past this many, the oldest answers go first. */
+const MAX_ANSWERS = 500
 
 function definitions(names: readonly string[]): KannaToolDefinition[] {
   return ORCHESTRATION_TOOLS.filter((tool) => names.includes(tool.name))
@@ -56,13 +75,32 @@ function json(value: unknown, status = 200) {
   return Response.json(value, { status, headers: { "Cache-Control": "no-store" } })
 }
 
+/** A tool call's outcome, kept apart from the Response so one can answer more than one request. */
+interface Answer {
+  status: number
+  body: unknown
+}
+
 /**
  * The link chat's id for a caller: stable, so nothing has to store which chat
  * stands for which machine. Laid out as a UUID because a chat's id becomes
  * file names and the store takes nothing else (`CLIENT_CHAT_ID_PATTERN`).
  */
 export function peerLinkChatId(caller: string, generation: number) {
-  const hex = createHash("sha256").update(`peer-link:${caller}:${generation}`).digest("hex")
+  return uuidFrom(`peer-link:${caller}:${generation}`)
+}
+
+/**
+ * An id fixed by a caller's call key, so a repeat of the call names the same
+ * thing the first try did, in any process: the chat a `create_chat` makes
+ * (`chat`), and the audit rows of a `send_message` (`call`, `result`).
+ */
+export function peerKeyedId(use: "chat" | "call" | "result", caller: string, key: string) {
+  return uuidFrom(`peer-${use}:${caller}:${key}`)
+}
+
+function uuidFrom(seed: string) {
+  const hex = createHash("sha256").update(seed).digest("hex")
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
@@ -100,12 +138,45 @@ export interface PeerHandlerDeps {
   machineName: string
   /** Push the snapshots a call changed. */
   push: (change: ChatChange) => void
+  now?: () => number
 }
 
 export function createPeerHandler(deps: PeerHandlerDeps) {
   const { store, orchestrator, commands } = deps
+  const now = deps.now ?? Date.now
   /** Link chats being made, by caller. See `ensureLinkChat`. */
   const creating = new Map<string, Promise<string>>()
+  /** Keyed calls and their answers, oldest first. See `once`. */
+  const answers = new Map<string, { at: number; answer: Promise<Answer> }>()
+
+  /**
+   * Runs a keyed call once and gives every repeat the same answer. A repeat
+   * that arrives while the first try is still running waits for it, which is
+   * the common case: the caller gave up on a slow answer and tried again.
+   *
+   * In memory, so it holds only while this process is up. A repeat after a
+   * restart, or after the answer aged out, reaches `run` again, and `run`
+   * must settle it from what the store holds.
+   */
+  async function once(id: string | null, run: () => Promise<Answer>): Promise<Answer> {
+    if (!id) return run()
+    const cutoff = now() - ANSWER_TTL_MS
+    for (const [key, entry] of answers) {
+      if (entry.at > cutoff && answers.size <= MAX_ANSWERS) break
+      answers.delete(key)
+    }
+    let entry = answers.get(id)
+    if (!entry) {
+      const made = { at: now(), answer: run() }
+      entry = made
+      answers.set(id, made)
+      // A call that threw ran nothing to answer with. The repeat tries again.
+      made.answer.catch(() => {
+        if (answers.get(id) === made) answers.delete(id)
+      })
+    }
+    return entry.answer
+  }
 
   /**
    * The link chat's id: the first generation whose chat is not deleted. The
@@ -156,8 +227,11 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     actorChatId: string
     /** Writes go in the link chat's transcript. A read leaves no row. */
     audit: boolean
+    /** Ids for the two audit rows, when a repeat has to find them again. */
+    rowIds?: { call: string; result: string }
+    orchestration?: ChatOrchestrator
     extra?: (result: Record<string, unknown>) => Record<string, unknown>
-  }) {
+  }): Promise<Answer> {
     const actor = store.getChat(args.actorChatId)
     const project = actor ? store.getProject(actor.projectId) : null
     const runtime = new KannaToolRuntime({
@@ -165,12 +239,15 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
       cwd: project?.localPath ?? "",
       emit: async (entry) => {
         if (!args.audit) return
-        await store.appendMessage(args.actorChatId, entry)
+        const row = args.rowIds
+          ? { ...entry, _id: entry.kind === "tool_call" ? args.rowIds.call : args.rowIds.result }
+          : entry
+        await store.appendMessage(args.actorChatId, row)
         deps.push({ sidebar: true, chatIds: [args.actorChatId] })
       },
       // None of these tools asks the user anything.
       requestInput: async () => { throw new Error("Not available to another machine") },
-      orchestration: orchestrator,
+      orchestration: args.orchestration ?? orchestrator,
       ...(project ? { projectId: project.id } : {}),
     }, definitions([args.name]))
     const result = await runtime.execute(args.name, args.input)
@@ -178,9 +255,87 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     // The runtime answers a failed tool as a result too, which would go back
     // as a 200. A 400 tells the caller this will not pass on a retry: the
     // project, the model or the chat it named is wrong.
-    if (result.isError) return json({ error: text }, 400)
+    if (result.isError) return { status: 400, body: { error: text } }
     const value = JSON.parse(text) as Record<string, unknown>
-    return json(args.extra ? { ...value, ...args.extra(value) } : value)
+    return { status: 200, body: args.extra ? { ...value, ...args.extra(value) } : value }
+  }
+
+  /**
+   * `create_chat`, once per key across restarts: the new chat's id comes from
+   * the key, so a repeat finds the chat the first try made and the store
+   * would refuse a second under that id anyway.
+   */
+  async function createChat(caller: string, input: Record<string, unknown>, key: string | null, appOrigin: string): Promise<Answer> {
+    const actorChatId = await ensureLinkChat(caller, String(input.projectId))
+    // Where a person opens the chat, for the caller to show.
+    const extra = (result: Record<string, unknown>) => ({ appUrl: `${appOrigin}/chat/${String(result.chatId)}` })
+    // Not a sub-chat: the link chat has no agent to hear a report, and the
+    // caller reads the chat itself. So it is listed here, where the user of
+    // this machine can watch, steer or stop it.
+    const create: Record<string, unknown> = { ...input, subchat: false }
+    if (!key) return runTool({ name: "create_chat", input: create, actorChatId, audit: true, extra })
+
+    const chatId = peerKeyedId("chat", caller, key)
+    // A deleted chat keeps its id, in the map or, once the snapshot has
+    // dropped it, as its transcript file (see `linkChatId`).
+    const made = store.state.chatsById.has(chatId) || existsSync(store.getTranscriptPath(chatId))
+    if (!made) {
+      return runTool({
+        name: "create_chat",
+        input: create,
+        actorChatId,
+        audit: true,
+        extra,
+        // The tool has no field for the new chat's id, and its schema is not
+        // this file's to widen. The id is added on the way to the orchestrator.
+        orchestration: Object.assign(Object.create(orchestrator) as ChatOrchestrator, {
+          createChat: (actor: string, fields: Parameters<ChatOrchestrator["createChat"]>[1]) => (
+            orchestrator.createChat(actor, { ...fields, chatId })
+          ),
+        }),
+      })
+    }
+    const chat = store.getChat(chatId)
+    if (!chat || chat.createdByChatId !== actorChatId) return { status: 404, body: null }
+    await store.prepareTranscript(chat.id)
+    // The first try made the chat and this machine went down before its
+    // message went in. The chat is idle and empty, so the message is sent
+    // now, which finishes the call instead of leaving a chat that never ran.
+    if (!chat.hasMessages && store.getQueuedMessages(chat.id).length === 0) {
+      const { projectId: _projectId, delegator: _delegator, subchat: _subchat, ...message } = create
+      return runTool({ name: "send_message", input: { ...message, chatId, delivery: "queue" }, actorChatId, audit: true, extra })
+    }
+    const summary = orchestrator.readChat({ chatId, limit: 1 }).chat as unknown as Record<string, unknown>
+    return { status: 200, body: { ...summary, ...extra(summary) } }
+  }
+
+  /**
+   * `send_message`, once per key across restarts. Nothing about a message is
+   * fixed by its key the way a chat's id is, so the record is the audit rows:
+   * their ids come from the key, and a repeat reads them back.
+   */
+  async function sendMessage(caller: string, input: Record<string, unknown>, key: string | null, actorChatId: string, machine: string): Promise<Answer> {
+    if (!key) return runTool({ name: "send_message", input, actorChatId, audit: true })
+    const rowIds = { call: peerKeyedId("call", caller, key), result: peerKeyedId("result", caller, key) }
+    await store.prepareTranscript(actorChatId)
+    const rows = store.getEntriesById(actorChatId, [rowIds.call, rowIds.result])
+    const result = rows.find((row) => row._id === rowIds.result)
+    if (result?.kind === "tool_result") {
+      if (!result.isError) return { status: 200, body: result.content }
+      const content = result.content as Array<{ text?: string }> | undefined
+      return { status: 400, body: { error: content?.[0]?.text ?? "The message was refused." } }
+    }
+    // The call's row with no result's: this machine went down while the
+    // first try was running, in the moment between the two. Whether the
+    // message went in cannot be told from here, and sending it again could
+    // deliver it twice. So it is not sent, and the caller is told why.
+    if (rows.some((row) => row._id === rowIds.call)) {
+      return {
+        status: 409,
+        body: { error: `${machine} restarted while this message was being delivered, so it may not have arrived. Read the chat before sending it again.` },
+      }
+    }
+    return runTool({ name: "send_message", input, actorChatId, audit: true, rowIds })
   }
 
   return async function handlePeerRequest(req: Request, url: URL, requestClass: CloudRequestClass): Promise<Response> {
@@ -217,8 +372,18 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
 
     // What the caller may not choose: these make a chat the caller's own
     // sub-chat or move it in this machine's sidebar, and `machine` would
-    // send the work on to a third machine.
-    const { adopt: _adopt, showInSidebar: _showInSidebar, machine: _machine, subchat: _subchat, ...input } = body
+    // send the work on to a third machine. The call's key is not a tool
+    // input at all, and the tools' schemas would refuse it.
+    const {
+      adopt: _adopt, showInSidebar: _showInSidebar, machine: _machine, subchat: _subchat, [PEER_CALL_KEY_FIELD]: rawKey, ...input
+    } = body
+    if (rawKey !== undefined && (typeof rawKey !== "string" || !CALL_KEY.test(rawKey))) {
+      return json({ error: `${PEER_CALL_KEY_FIELD} is not a call key: send a UUID.` }, 400)
+    }
+    const key = rawKey ?? null
+    const respond = ({ status, body: answer }: Answer) => answer === null ? peerNotFound() : json(answer, status)
+    /** A key is one caller's, for one tool. */
+    const callId = key ? `${caller}\n${name}\n${key}` : null
 
     if (name === "create_chat") {
       const projectId = typeof input.projectId === "string" ? input.projectId : ""
@@ -228,18 +393,7 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
       if (!store.getProject(projectId)) {
         return json({ error: `Project ${projectId} not found on ${identity.subdomain}. get_context with machine lists its projects.` }, 400)
       }
-      const actorChatId = await ensureLinkChat(caller, projectId)
-      return runTool({
-        name,
-        // Not a sub-chat: the link chat has no agent to hear a report, and
-        // the caller reads the chat itself. So it is listed here, where the
-        // user of this machine can watch, steer or stop it.
-        input: { ...input, subchat: false },
-        actorChatId,
-        audit: true,
-        // Where a person opens the chat, for the caller to show.
-        extra: (result) => ({ appUrl: `${identity.appOrigin}/chat/${String(result.chatId)}` }),
-      })
+      return respond(await once(callId, () => createChat(caller, input, key, identity.appOrigin)))
     }
 
     // Every other tool names a chat, and only one this caller started is its to reach.
@@ -251,6 +405,12 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     // an entry between its line reaching the file and reaching the cache,
     // which would count it twice and shift every index the caller keeps.
     await store.prepareTranscript(target.id)
-    return runTool({ name, input, actorChatId, audit: name !== "read_chat" })
+    if (name === "send_message") {
+      return respond(await once(callId, () => sendMessage(caller, input, key, actorChatId, identity.subdomain)))
+    }
+    // No key for these. A read changes nothing. A stop of a chat already
+    // stopped changes nothing either, and the caller sends one once and
+    // never again (`peer-turn.ts`).
+    return respond(await runTool({ name, input, actorChatId, audit: name !== "read_chat" }))
   }
 }

@@ -68,6 +68,7 @@ function start(fake: ReturnType<typeof worker>, args: Partial<PeerTurnArgs> = {}
     callPeer: fake.callPeer,
     sleep: fake.sleep,
     pollMs: 10,
+    newCallKey: () => "key-1",
     ...args,
   })
 }
@@ -92,11 +93,19 @@ function result(events: HarnessEvent[]) {
 }
 
 describe("peer session token", () => {
-  test("round-trips a chat id and a cursor, -1 included", () => {
-    expect(parsePeerSessionToken(formatPeerSessionToken("w1", -1))).toEqual({ chatId: "w1", cursor: -1 })
-    expect(parsePeerSessionToken(formatPeerSessionToken("0f3a-b2", 41))).toEqual({ chatId: "0f3a-b2", cursor: 41 })
+  test("round-trips a chat id, a cursor (-1 included) and whether a reply is still owed", () => {
+    for (const position of [
+      { chatId: "w1", cursor: -1, silent: true },
+      { chatId: "0f3a-b2", cursor: 41, silent: false },
+    ]) {
+      expect(parsePeerSessionToken(formatPeerSessionToken(position))).toEqual(position)
+    }
+    expect(formatPeerSessionToken({ chatId: "w1", cursor: -1, silent: true })).toBe("w1:-1:silent")
+    expect(formatPeerSessionToken({ chatId: "w1", cursor: 7, silent: false })).toBe("w1:7")
     expect(parsePeerSessionToken(null)).toBeNull()
     expect(parsePeerSessionToken("a-claude-session-id")).toBeNull()
+    expect(parsePeerSessionToken("w1:7:loud")).toBeNull()
+    expect(parsePeerSessionToken("w1:")).toBeNull()
   })
 })
 
@@ -123,6 +132,7 @@ describe("startPeerTurn", () => {
         model: "gpt-worker-only",
         effort: "high",
         planMode: true,
+        peerCallKey: "key-1",
       },
     }])
     expect(fake.of("send_message")).toEqual([])
@@ -131,7 +141,8 @@ describe("startPeerTurn", () => {
     expect(fake.of("read_chat")[1]!.input).toMatchObject({ after: 2 })
     expect(fake.of("read_chat")[2]!.input).toMatchObject({ after: 5 })
 
-    expect(tokens(events)).toEqual(["w1:-1", "w1:2", "w1:5"])
+    // Silent until the worker's first reply.
+    expect(tokens(events)).toEqual(["w1:-1:silent", "w1:2", "w1:5"])
     expect(texts(events)).toEqual([
       "Running on studio: https://studio.kanna.sh/chat/w1",
       "Looking at the build.",
@@ -143,7 +154,7 @@ describe("startPeerTurn", () => {
   test("a run option nobody set is left for the worker to choose", async () => {
     const fake = worker([page("completed")])
     await collect(start(fake))
-    expect(Object.keys(fake.of("create_chat")[0]!.input).sort()).toEqual(["delegator", "message", "projectId", "title"])
+    expect(Object.keys(fake.of("create_chat")[0]!.input).sort()).toEqual(["delegator", "message", "peerCallKey", "projectId", "title"])
   })
 
   test("one settled poll does not end the turn: a queued turn can start behind it", async () => {
@@ -162,7 +173,7 @@ describe("startPeerTurn", () => {
 
   test("needs_input and the two waiting states keep the turn open", async () => {
     const fake = worker([
-      page("needs_input"),
+      page("needs_input", [reply(1, "A question.")]),
       page("waiting_on_subagent"),
       page("waiting_on_subchats"),
       page("idle"),
@@ -173,17 +184,105 @@ describe("startPeerTurn", () => {
     expect(result(events)).toMatchObject({ subtype: "success" })
   })
 
+  test("a writing call carries one key, the same on every retry and a new one each turn", async () => {
+    let failures = 2
+    const fake = worker([page("completed", [reply(1, "Done.")]), page("completed")])
+    const callPeer: PeerTurnArgs["callPeer"] = async (machine, tool, input, options) => {
+      const answer = await fake.callPeer(machine, tool, input, options)
+      // The worker got it; the answer was lost on the way back.
+      if (tool === "create_chat" && failures > 0) {
+        failures -= 1
+        throw new PeerCallError("studio did not answer within 60s", { final: false })
+      }
+      return answer
+    }
+    await collect(start(fake, { callPeer, newCallKey: undefined }))
+    const creates = fake.of("create_chat")
+    expect(creates).toHaveLength(3)
+    const key = creates[0]!.input.peerCallKey
+    expect(key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(creates.map((call) => call.input.peerCallKey)).toEqual([key, key, key])
+    // Whole inputs, not only the key: a retry is the same call.
+    expect(creates[1]!.input).toEqual(creates[0]!.input)
+
+    // The next turn is another call.
+    const next = worker([page("completed", [reply(3, "Again.")]), page("completed")])
+    await collect(start(next, { sessionToken: "w1:1", newCallKey: undefined }))
+    expect(next.of("send_message")[0]!.input.peerCallKey).toBeString()
+    expect(next.of("send_message")[0]!.input.peerCallKey).not.toBe(key)
+  })
+
+  test("reads and the stop carry no key: neither can double anything", async () => {
+    const fake = worker([page("running")])
+    const turn = start(fake, { sessionToken: "w1:2" })
+    const done = collect(turn)
+    await Bun.sleep(5)
+    await turn.interrupt()
+    await done
+    expect(fake.of("read_chat").length).toBeGreaterThan(0)
+    for (const call of [...fake.of("read_chat"), ...fake.of("cancel_chat")]) {
+      expect(call.input).not.toHaveProperty("peerCallKey")
+    }
+    // One stop, never tried again.
+    expect(fake.of("cancel_chat")).toHaveLength(1)
+  })
+
+  test("a first turn the worker ends without a reply is an error, so the machine line is never the report", async () => {
+    const fake = worker([page("completed"), page("completed")])
+    const events = await collect(start(fake))
+    expect(texts(events)).toEqual(["Running on studio: https://studio.kanna.sh/chat/w1"])
+    expect(result(events)).toMatchObject({ subtype: "error", isError: true, result: "The chat on studio finished without a reply." })
+  })
+
+  test("a chat that never ran there is the same error", async () => {
+    const fake = worker([page("idle"), page("idle")])
+    expect(result(await collect(start(fake)))).toMatchObject({ isError: true, result: "The chat on studio finished without a reply." })
+  })
+
+  test("a follow-up the worker ends without a reply is that error too", async () => {
+    const fake = worker([page("completed"), page("completed")])
+    const events = await collect(start(fake, { sessionToken: "w1:7" }))
+    expect(result(events)).toMatchObject({ isError: true, result: "The chat on studio finished without a reply." })
+  })
+
+  test("a resumed turn remembers whether the reply had come before the restart", async () => {
+    // It had: nothing new to read, and the turn ends well.
+    const replied = worker([page("completed"), page("completed")])
+    expect(result(await collect(start(replied, { sessionToken: "w1:10", resumed: true })))).toMatchObject({ subtype: "success" })
+
+    // It had not, and still has not.
+    const silent = worker([page("completed"), page("completed")])
+    expect(result(await collect(start(silent, { sessionToken: "w1:10:silent", resumed: true })))).toMatchObject({
+      isError: true,
+      result: "The chat on studio finished without a reply.",
+    })
+
+    // It had not, and comes now.
+    const late = worker([page("completed", [reply(12, "Here it is.")]), page("completed")])
+    const events = await collect(start(late, { sessionToken: "w1:10:silent", resumed: true }))
+    expect(tokens(events)).toEqual(["w1:12"])
+    expect(result(events)).toMatchObject({ subtype: "success" })
+  })
+
+  test("a failed or stopped turn keeps its own reason, reply or not", async () => {
+    const failed = worker([page("failed"), page("failed")])
+    expect(result(await collect(start(failed)))).toMatchObject({ isError: true, result: "The chat on studio failed." })
+    const stopped = worker([page("cancelled"), page("cancelled")])
+    expect(result(await collect(start(stopped)))).toMatchObject({ isError: true, result: "The chat was stopped on studio." })
+  })
+
   test("follow-up: messages the same chat with its title, queued, and reads on from the cursor", async () => {
     const fake = worker([page("running", [reply(9, "More.")]), page("completed"), page("completed")])
     const events = await collect(start(fake, { sessionToken: "w1:7", content: "And the tests?", remote: { ...REMOTE, model: "gpt-worker-only" } }))
     expect(fake.of("create_chat")).toEqual([])
     expect(fake.of("send_message").map((call) => call.input)).toEqual([
-      { chatId: "w1", message: "And the tests?", title: "Fix the build", delivery: "queue", model: "gpt-worker-only" },
+      { chatId: "w1", message: "And the tests?", title: "Fix the build", delivery: "queue", model: "gpt-worker-only", peerCallKey: "key-1" },
     ])
     expect(fake.of("read_chat")[0]!.input).toMatchObject({ chatId: "w1", after: 7 })
     // No line naming the machine again: that is the first turn's.
     expect(texts(events)).toEqual(["More."])
-    expect(tokens(events)).toEqual(["w1:9"])
+    // The message went, and no reply to it yet: written down before the first poll.
+    expect(tokens(events)).toEqual(["w1:7:silent", "w1:9"])
   })
 
   test("steer: the message is delivered as a steer", async () => {
@@ -209,7 +308,7 @@ describe("startPeerTurn", () => {
     const events = await collect(start(fake))
     expect(result(events)).toMatchObject({ subtype: "error", isError: true, result: "codex: model not available" })
     // The error entry was read, so the cursor is past it.
-    expect(tokens(events)).toContain("w1:3")
+    expect(tokens(events)).toContain("w1:3:silent")
   })
 
   test("a chat stopped on the worker ends this turn as an error that says so", async () => {

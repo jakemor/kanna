@@ -20,6 +20,16 @@ import type { CloudIdentity } from "./cloud/identity"
  */
 const PEER_REQUEST_TIMEOUT_MS = 60_000
 
+/**
+ * The body field that carries a writing call's key: one per call, the same on
+ * every retry of it, so a worker that already ran the call answers again
+ * instead of running it twice (`peer-handler.ts`). It rides in the body
+ * because that is all of a request kanna.sh's forward route passes on; a
+ * header would be dropped. It is not a tool input: the worker takes it out
+ * before the tool's schema sees the rest.
+ */
+export const PEER_CALL_KEY_FIELD = "peerCallKey"
+
 export const NOT_MAIN_ERROR = "Only this account's main machine can delegate. Change it at kanna.sh/fleet."
 
 /**

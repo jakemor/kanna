@@ -38,8 +38,8 @@ import {
 } from "../../shared/cloud-api"
 import { FakeCodex } from "../__fixtures__/peer-machines"
 import { EventStore } from "../event-store"
-import { createPeerClient, NOT_MAIN_ERROR, PeerCallError } from "../peer-client"
-import { peerLinkChatId } from "../peer-handler"
+import { createPeerClient, NOT_MAIN_ERROR, PEER_CALL_KEY_FIELD, PeerCallError } from "../peer-client"
+import { peerKeyedId, peerLinkChatId } from "../peer-handler"
 import { startKannaServer } from "../server"
 import { createCloudApiClient } from "./api-client"
 import { createFleetCache } from "./fleet"
@@ -619,13 +619,22 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     expect(context.projects.map((project) => project.projectId)).toEqual([devboxProjectId])
     expect(context.chat).toBeUndefined()
 
-    const created = await peer.callPeer(DEVBOX_SUBDOMAIN, "create_chat", {
+    // With a call key, as the peer turn sends one. It rides in the body,
+    // which is all of the request the forward route passes on.
+    const callKey = crypto.randomUUID()
+    const createInput = {
       message: "say hello from the dev-box",
       title: "Wire delegated chat",
       delegator: false,
       projectId: devboxProjectId,
       provider: "codex",
-    }) as { chatId: string; appUrl: string; createdByChatId: string; parentChatId?: string; hidden?: boolean; status: string }
+      [PEER_CALL_KEY_FIELD]: callKey,
+    }
+    const created = await peer.callPeer(DEVBOX_SUBDOMAIN, "create_chat", createInput) as {
+      chatId: string; appUrl: string; createdByChatId: string; parentChatId?: string; hidden?: boolean; status: string
+    }
+    // The key reached the dev-box: it fixed the chat's id there.
+    expect(created.chatId).toBe(peerKeyedId("chat", SUBDOMAIN, callKey))
     // Started by the link chat for this caller, listed, and nobody's sub-chat.
     expect(created.createdByChatId).toBe(peerLinkChatId(SUBDOMAIN, 0))
     expect(created.parentChatId).toBeUndefined()
@@ -637,6 +646,20 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     await waitFor(() => devboxCodex.hasOpenTurn(created.chatId))
     expect(devboxCodex.turn(created.chatId).content).toContain("say hello from the dev-box")
     expect(devboxCodex.turn(created.chatId).content).toContain(`"Peer: ${SUBDOMAIN}"`)
+
+    // The same call again, as after an answer that never came back: the
+    // same chat, and no second turn.
+    const repeated = await peer.callPeer(DEVBOX_SUBDOMAIN, "create_chat", createInput) as { chatId: string }
+    expect(repeated.chatId).toBe(created.chatId)
+    expect(devboxCodex.turns.filter((turn) => turn.content.includes("say hello from the dev-box"))).toHaveLength(1)
+    // A follow-up with one key, sent twice, is in the chat's queue once.
+    const followUp = {
+      chatId: created.chatId, message: "and say goodbye", title: "Wire delegated chat", delivery: "queue", [PEER_CALL_KEY_FIELD]: crypto.randomUUID(),
+    }
+    await peer.callPeer(DEVBOX_SUBDOMAIN, "send_message", followUp)
+    await peer.callPeer(DEVBOX_SUBDOMAIN, "send_message", followUp)
+    const queued = await peer.callPeer(DEVBOX_SUBDOMAIN, "read_chat", { chatId: created.chatId }) as { queue: unknown[] }
+    expect(queued.queue).toHaveLength(1)
 
     // Both chats are in the dev-box's own sidebar.
     const sidebar = await devboxSidebar()
@@ -651,8 +674,17 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
         after: -1,
         kinds: ["assistant_text", "result", "interrupted"],
       }) as { chat: { status: string }; entries: Array<{ kind: string; text: string }> }
-      return read.chat.status === "completed" && read.entries.some((entry) => entry.text === "Hello from the dev-box.")
+      return read.entries.some((entry) => entry.text === "Hello from the dev-box.")
     })
+    // The queued follow-up runs next, once, and the chat settles after it.
+    await waitFor(() => devboxCodex.turnsFor(created.chatId).length === 2)
+    expect(devboxCodex.turn(created.chatId).content).toContain("and say goodbye")
+    devboxCodex.finish(created.chatId, "Goodbye.")
+    await waitFor(async () => {
+      const read = await peer.callPeer(DEVBOX_SUBDOMAIN, "read_chat", { chatId: created.chatId }) as { chat: { status: string } }
+      return read.chat.status === "completed"
+    })
+    expect(devboxCodex.turnsFor(created.chatId)).toHaveLength(2)
 
     // A chat the caller did not start is as absent as one that does not
     // exist, and a tool's own refusal is a 400 the caller will not retry.

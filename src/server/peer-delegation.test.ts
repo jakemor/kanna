@@ -325,6 +325,80 @@ describe("a chat on another machine", () => {
   })
 })
 
+describe("a call whose answer is lost", () => {
+  /** The chats main has started on the worker. */
+  function startedOn(worker: TestMachine) {
+    return [...worker.store.state.chatsById.values()].filter((chat) => chat.createdByChatId === peerLinkChatId("main-mac", 0))
+  }
+
+  test("create_chat that landed but was never answered is retried, and makes one chat", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    plane.lostAnswers.set("create_chat", 2)
+    const { chatId, workerChatId } = await delegated(setup)
+
+    // Three tries reached the worker, all one call by their key.
+    const tries = plane.forwardsOf("create_chat")
+    expect(tries.map((entry) => entry.status)).toEqual([504, 504, 200])
+    const keys = tries.map((entry) => (entry.body as { peerCallKey: string }).peerCallKey)
+    expect(new Set(keys).size).toBe(1)
+    expect(keys[0]).toBeString()
+
+    expect(startedOn(worker).map((chat) => chat.id)).toEqual([workerChatId])
+    expect(worker.codex.turnsFor(workerChatId)).toHaveLength(1)
+    expect(worker.prompts(workerChatId)).toHaveLength(1)
+
+    worker.codex.finish(workerChatId, "Build fixed.")
+    await until(() => main.orchestrator.readChat({ chatId }).chat.status === "completed", "the remote chat settling")
+    expect(main.texts(chatId).at(-1)).toBe("Build fixed.")
+  })
+
+  test("a follow-up that landed but was never answered is retried, and arrives once", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { chatId, workerChatId } = await delegated(setup)
+    worker.codex.finish(workerChatId, "Build fixed.")
+    await until(() => main.orchestrator.readChat({ chatId }).chat.status === "completed", "the first turn settling")
+
+    plane.lostAnswers.set("send_message", 2)
+    await main.agent.send({ type: "chat.send", chatId, provider: "codex", content: "now run the tests" })
+    await until(() => plane.forwardsOf("send_message").length === 3, "the three tries")
+    expect(plane.forwardsOf("send_message").map((entry) => entry.status)).toEqual([504, 504, 200])
+    expect(new Set(plane.forwardsOf("send_message").map((entry) => (entry.body as { peerCallKey: string }).peerCallKey)).size).toBe(1)
+    // Not the first turn's key: each turn is a call of its own.
+    expect((plane.forwardsOf("send_message")[0]!.body as { peerCallKey: string }).peerCallKey)
+      .not.toBe((plane.forwardsOf("create_chat")[0]!.body as { peerCallKey: string }).peerCallKey)
+
+    expect(worker.prompts(workerChatId).map((entry) => entry.kind === "user_prompt" ? entry.content : null)).toEqual(["fix the build", "now run the tests"])
+    expect(worker.store.getQueuedMessages(workerChatId)).toEqual([])
+    expect(worker.codex.turnsFor(workerChatId)).toHaveLength(2)
+
+    worker.codex.finish(workerChatId, "All green.")
+    await until(() => main.orchestrator.readChat({ chatId }).chat.status === "completed", "the second turn settling")
+    expect(main.texts(chatId).slice(1)).toEqual(["Build fixed.", "All green."])
+  })
+})
+
+describe("a chat on the worker that says nothing", () => {
+  test("ends here as an error, and the parent's report is that error and not the line naming the machine", async () => {
+    const setup = await account()
+    const { main, worker } = setup
+    const { root, chatId, workerChatId } = await delegated(setup)
+    await until(() => main.texts(chatId).length === 1, "the machine line")
+    worker.codex.finishSilently(workerChatId)
+
+    await until(() => main.orchestrator.readChat({ chatId }).chat.status === "failed", "the remote chat ending")
+    expect(main.texts(chatId)).toEqual([`Running on studio: https://studio.kanna.sh/chat/${workerChatId}`])
+    expect(main.entries(chatId).at(-1)).toMatchObject({ kind: "result", isError: true, result: "The chat on studio finished without a reply." })
+
+    main.codex.finish(root, "Handed off.")
+    await until(() => main.codex.turnsFor(root).length === 2, "the report's turn")
+    const report = main.codex.turn(root).content
+    expect(report).toContain("The chat on studio finished without a reply.")
+    expect(report).not.toContain("Running on studio")
+  })
+})
+
 describe("stopping, steering and restarting", () => {
   test("a stop here stops the worker's chat", async () => {
     const setup = await account()

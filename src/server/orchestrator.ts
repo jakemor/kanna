@@ -1105,6 +1105,11 @@ export class ChatOrchestrator {
     delegator?: boolean
     /** Runs it on another machine of the account, in `projectId` there. See `createRemoteChat`. */
     machine?: string
+    /**
+     * The id to give it. No tool takes one: the peer handler names the chat
+     * a repeated call must not make twice (`peer-handler.ts`).
+     */
+    chatId?: string
   }) {
     const caller = this.requireChat(actorChatId)
     if (input.machine !== undefined) return this.createRemoteChat(caller, { ...input, machine: input.machine })
@@ -1128,7 +1133,11 @@ export class ChatOrchestrator {
     const created = await this.commands.create(projectId, {
       createdByChatId: actorChatId,
       ...(subchat ? { parentChatId: actorChatId } : {}),
-    }, { hidden, ...(input.delegator !== undefined ? { delegator: input.delegator } : {}) })
+    }, {
+      hidden,
+      ...(input.delegator !== undefined ? { delegator: input.delegator } : {}),
+      ...(input.chatId !== undefined ? { chatId: input.chatId } : {}),
+    })
     const chat = this.requireChat(created.result.chatId)
     if (input.title?.trim()) await this.commands.rename(chat.id, input.title)
     await this.send(actorChatId, chat, input.message, run, { report: subchat })

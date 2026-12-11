@@ -8,15 +8,17 @@
  * each reply here, until the worker's chat has settled.
  *
  * The session token is `<worker chat id>:<cursor>`, the index of the last
- * transcript entry mirrored. It is how a later turn, or this one resumed
- * after a restart, knows which chat to message and where to read on from.
+ * transcript entry mirrored, with `:silent` after it while the worker has
+ * said nothing since the last message sent. It is how a later turn, or this
+ * one resumed after a restart, knows which chat to message, where to read on
+ * from, and whether a reply has come yet.
  */
 
 import type { AgentProvider, TranscriptEntry } from "../shared/types"
 import { AsyncQueue } from "./async-queue"
 import type { ChatRemote } from "./events"
 import type { HarnessEvent, HarnessTurn } from "./harness-types"
-import { PeerCallError, type PeerClient } from "./peer-client"
+import { PEER_CALL_KEY_FIELD, PeerCallError, type PeerClient } from "./peer-client"
 import { timestamped } from "./transcript"
 
 const POLL_MS = 3_000
@@ -50,6 +52,15 @@ export interface PeerTurnArgs {
   pollMs?: number
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   now?: () => number
+  /** The key of this turn's one writing call. Tests fix it. */
+  newCallKey?: () => string
+}
+
+/** Which chat on the worker, how far it has been read, and whether it has replied to the last message sent. */
+interface PeerPosition {
+  chatId: string
+  cursor: number
+  silent: boolean
 }
 
 interface ReadPage {
@@ -65,17 +76,17 @@ interface ReadPage {
   next?: Record<string, unknown>
 }
 
-export function formatPeerSessionToken(chatId: string, cursor: number) {
-  return `${chatId}:${cursor}`
+export function formatPeerSessionToken(position: PeerPosition) {
+  return `${position.chatId}:${position.cursor}${position.silent ? ":silent" : ""}`
 }
 
-export function parsePeerSessionToken(token: string | null | undefined): { chatId: string; cursor: number } | null {
+export function parsePeerSessionToken(token: string | null | undefined): PeerPosition | null {
   if (!token) return null
-  const split = token.lastIndexOf(":")
-  if (split <= 0) return null
-  const cursor = Number(token.slice(split + 1))
-  if (!Number.isInteger(cursor) || cursor < -1) return null
-  return { chatId: token.slice(0, split), cursor }
+  const [chatId, index, flag, ...rest] = token.split(":")
+  const cursor = Number(index)
+  if (!chatId || index === undefined || index === "" || !Number.isInteger(cursor) || cursor < -1) return null
+  if (rest.length > 0 || (flag !== undefined && flag !== "silent")) return null
+  return { chatId, cursor, silent: flag === "silent" }
 }
 
 function abortableSleep(ms: number, signal: AbortSignal) {
@@ -117,6 +128,9 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
   let resolveChatId!: (chatId: string | null) => void
   const remoteChatId = new Promise<string | null>((resolve) => { resolveChatId = resolve })
 
+  const token = (position: PeerPosition) => {
+    events.push({ type: "session_token", sessionToken: formatPeerSessionToken(position) })
+  }
   const emit = <T extends Omit<TranscriptEntry, "_id" | "createdAt">>(entry: T) => {
     events.push({ type: "transcript", entry: timestamped(entry) })
   }
@@ -141,6 +155,11 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
   async function run() {
     const startedAt = now()
     let failure = null as string | null
+    // One key for this turn's one writing call, the same on every retry of
+    // it (`call` sends the same input again). A try can land on the worker
+    // and its answer never reach here, and the key is how the worker knows
+    // the next try is that call and not a second chat or a second message.
+    const key = { [PEER_CALL_KEY_FIELD]: (args.newCallKey ?? (() => crypto.randomUUID()))() }
     try {
       let position = parsePeerSessionToken(args.sessionToken)
       if (!position) {
@@ -151,12 +170,13 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
           projectId: remote.projectId,
           delegator: remote.delegator,
           ...runOptions(remote),
+          ...key,
         }) as { chatId?: unknown; appUrl?: unknown }
         if (typeof created.chatId !== "string") throw new Error(`${remote.machine} did not say which chat it started.`)
         // -1 reads from the first entry: `read_chat` returns what comes after the cursor.
-        position = { chatId: created.chatId, cursor: -1 }
+        position = { chatId: created.chatId, cursor: -1, silent: true }
         resolveChatId(position.chatId)
-        events.push({ type: "session_token", sessionToken: formatPeerSessionToken(position.chatId, position.cursor) })
+        token(position)
         emit({
           kind: "assistant_text",
           text: `Running on ${remote.machine}${typeof created.appUrl === "string" ? `: ${created.appUrl}` : "."}`,
@@ -171,12 +191,17 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
             title: args.title,
             delivery: args.steered ? "steer" : "queue",
             ...runOptions(remote),
+            ...key,
           })
+          // Written down, so a turn resumed after a restart still knows no
+          // reply to this message has come.
+          position.silent = true
+          token(position)
         }
       }
 
       /** Mirrors everything after the cursor and returns the chat's status. */
-      const drain = async (at: { chatId: string; cursor: number }) => {
+      const drain = async (at: PeerPosition) => {
         let request: Record<string, unknown> = { after: at.cursor, kinds: READ_KINDS }
         // An entry over a page's size comes in pieces, each a page of its own.
         // They are joined here, and the cursor moves only past a whole entry,
@@ -195,13 +220,15 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
               }
             }
             partial = null
-            if (entry.kind === "assistant_text") emit({ kind: "assistant_text", text })
-            else if (entry.kind === "result") failure = text
+            if (entry.kind === "assistant_text") {
+              emit({ kind: "assistant_text", text })
+              at.silent = false
+            } else if (entry.kind === "result") failure = text
             else if (entry.kind === "interrupted") failure = `The chat was stopped on ${remote.machine}.`
             at.cursor = entry.index
             // After the entry, so a crash between the two repeats a reply
             // on resume and never loses one.
-            events.push({ type: "session_token", sessionToken: formatPeerSessionToken(at.chatId, at.cursor) })
+            token(at)
           }
           if (!page.next) return page.chat?.status ?? "idle"
           request = page.next
@@ -213,15 +240,21 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
         const status = await drain(position)
         settled = UNSETTLED.has(status) ? 0 : settled + 1
         if (settled >= SETTLED_POLLS) {
-          const ok = status === "completed" || status === "idle"
+          // A turn that ended well there and said nothing has nothing to
+          // report. Ended here as a success, its report would be the last
+          // thing this transcript says, which on a first turn is the line
+          // naming the machine. So it ends as an error that says what happened.
+          const ok = (status === "completed" || status === "idle") && !position.silent
           emit({
             kind: "result",
             subtype: ok ? "success" : "error",
             isError: !ok,
             durationMs: now() - startedAt,
-            result: ok ? "" : failure ?? (status === "cancelled"
-              ? `The chat was stopped on ${remote.machine}.`
-              : `The chat on ${remote.machine} failed.`),
+            result: ok ? "" : status === "cancelled"
+              ? failure ?? `The chat was stopped on ${remote.machine}.`
+              : status === "failed"
+                ? failure ?? `The chat on ${remote.machine} failed.`
+                : `The chat on ${remote.machine} finished without a reply.`,
           })
           return
         }

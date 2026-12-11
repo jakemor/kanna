@@ -41,8 +41,10 @@ import { SecretsService } from "./secrets"
 import type { ChatOrchestrator } from "./orchestrator"
 import { createClaudeKannaTools } from "./kanna-tool-adapters"
 import { buildPromptRefusal } from "./agent-to-agent"
+import type { PeerClient } from "./peer-client"
+import { startPeerTurn } from "./peer-turn"
 import { EventStore } from "./event-store"
-import { STRUCTURED_RESULT_TOOL_KINDS } from "./events"
+import { STRUCTURED_RESULT_TOOL_KINDS, type ChatRemote } from "./events"
 import type { AnalyticsReporter } from "./analytics"
 import { NoopAnalyticsReporter } from "./analytics"
 import { CodexAppServerManager } from "./codex-app-server"
@@ -281,6 +283,8 @@ interface ActiveTurn {
   cancelRecorded: boolean
   /** The user approved this turn's plan, so it is no longer read-only whatever `planMode` says. */
   planExited?: boolean
+  /** A peer turn: the work runs on another machine (`ChatRecord.remote`). See `cancel`. */
+  remote?: true
 }
 
 interface ClaudeSessionHandle {
@@ -405,6 +409,13 @@ export interface AgentCoordinatorArgs {
    * Without it (tests), harnesses get no tool credential in their environment.
    */
   toolGateway?: KannaToolGateway
+  /**
+   * Reaches the account's other machines, for the turns of chats that run on
+   * one (`peer-turn.ts`). Without it such a chat's turn fails with a reason.
+   */
+  peer?: Pick<PeerClient, "callPeer">
+  /** How often a peer turn reads the worker's chat. Tests shorten it. */
+  peerPollMs?: number
   /**
    * Probe whether a provider's native session artifact still exists on disk.
    * Injectable so tests can force a "missing" session without touching the
@@ -1302,6 +1313,8 @@ export class AgentCoordinator {
   private readonly checkSessionArtifactFn: NonNullable<AgentCoordinatorArgs["checkSessionArtifact"]>
   private readonly disablePreconfiguredMcp: () => boolean
   private readonly toolGateway: KannaToolGateway | null
+  private readonly peer: Pick<PeerClient, "callPeer"> | null
+  private readonly peerPollMs: number | undefined
   private secretsService: SecretsService | null
   private reportBackgroundError: ((message: string) => void) | null = null
   private onClaudeRateLimit: ((info: ClaudeRateLimitInfoRaw) => void) | null = null
@@ -1392,6 +1405,8 @@ export class AgentCoordinator {
     this.disablePreconfiguredMcp = args.disablePreconfiguredMcp ?? (() => false)
     this.toolGateway = args.toolGateway ?? null
     this.secretsService = args.secrets ?? null
+    this.peer = args.peer ?? null
+    this.peerPollMs = args.peerPollMs
   }
 
   /** Made on first use, so a coordinator that never sees a secret never touches a keychain. */
@@ -2538,6 +2553,15 @@ export class AgentCoordinator {
       await this.store.setChatNextRun(args.chatId, null)
     }
 
+    // A chat that runs on another machine has no agent here. Everything
+    // below is for one: the handoff and the lost-session check (which would
+    // clear the token that says which chat on the worker this is), skills,
+    // notices, the tools, and a provider session.
+    if (chat.remote) {
+      await this.startRemoteTurn(args, chat.remote)
+      return
+    }
+
     // Lazy: `getMessages` reads the whole payload sidecar (its own docstring
     // says it is "for export, handoff and fork, not for anything that runs per
     // push"), which measures 3 ms on a short chat and ~45 ms on a 2,300-entry
@@ -2914,6 +2938,63 @@ export class AgentCoordinator {
       return
     }
 
+    void this.runTurn(active)
+  }
+
+  /**
+   * The turn of a chat whose work runs on another machine: it forwards the
+   * prompt and mirrors the replies (`peer-turn.ts`). What the worker runs
+   * comes from `remote`, never from `args`: the model and effort there were
+   * fitted to this machine's catalog (`getProviderSettings`), and the
+   * worker's is its own.
+   */
+  private async startRemoteTurn(args: StartTurnArgs, remote: ChatRemote) {
+    if (!this.peer) throw new Error("This machine cannot reach the account's other machines.")
+    const chat = this.store.requireChat(args.chatId)
+    if (args.appendUserPrompt) {
+      await this.store.appendMessage(args.chatId, timestamped({
+        kind: "user_prompt",
+        content: args.content,
+        attachments: args.attachments,
+        steered: args.steered,
+        ...(args.source ? { source: args.source } : {}),
+      }))
+    }
+    await this.store.recordTurnStarted(args.chatId, remote.model ?? args.model)
+    const turn = startPeerTurn({
+      provider: args.provider,
+      remote,
+      title: chat.title,
+      content: args.content,
+      sessionToken: chat.sessionToken,
+      steered: args.steered,
+      // Only a turn resumed after a restart starts without a prompt, and the
+      // worker has had that turn's prompt already.
+      resumed: !args.appendUserPrompt,
+      callPeer: this.peer.callPeer,
+      pollMs: this.peerPollMs,
+    })
+    const active: ActiveTurn = {
+      chatId: args.chatId,
+      provider: args.provider,
+      turn,
+      model: args.model,
+      effort: args.effort,
+      serviceTier: args.serviceTier,
+      planMode: args.planMode,
+      autoPlan: args.autoPlan,
+      delegator: false,
+      status: "running",
+      pendingTool: null,
+      postToolFollowUp: null,
+      ...(args.source ? { source: args.source } : {}),
+      hasFinalResult: false,
+      cancelRequested: false,
+      cancelRecorded: false,
+      remote: true,
+    }
+    this.activeTurns.set(args.chatId, active)
+    this.emitStateChange(args.chatId)
     void this.runTurn(active)
   }
 
@@ -3373,6 +3454,11 @@ export class AgentCoordinator {
     }
     if (!chat.sessionToken && !chat.pendingForkSessionToken) {
       throw new Error("Chat has no session to fork")
+    }
+    // The conversation is on the worker, and a copy made here would be a
+    // transcript with nothing behind it.
+    if (chat.remote) {
+      throw new Error("A chat that runs on another machine cannot be forked.")
     }
 
     // A running chat is forkable: the fork branches from the last completed
@@ -3890,10 +3976,16 @@ export class AgentCoordinator {
     // This is best-effort — the turn is already removed from active state above,
     // and runTurn()'s finally block will also call close().
     try {
-      await Promise.race([
-        active.turn.interrupt(),
-        new Promise((resolve) => setTimeout(resolve, 5_000)),
-      ])
+      // A peer turn's interrupt stops the chat on the worker, which only a
+      // stop asks for. A steer replaces this turn with a message to that
+      // same chat, and a shutdown comes back to it, so for those the turn
+      // only stops reading (`close`, below) and the worker's chat runs on.
+      if (!active.remote || stopped) {
+        await Promise.race([
+          active.turn.interrupt(),
+          new Promise((resolve) => setTimeout(resolve, 5_000)),
+        ])
+      }
     } catch {
       // interrupt() failed — force close
     }

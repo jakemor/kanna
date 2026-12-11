@@ -114,7 +114,7 @@ describe("startCloudHeartbeatLoop", () => {
     })
 
     await waitFor(() => api.heartbeats.length === 1)
-    expect(api.heartbeats[0]).toEqual({ localUrl: "http://localhost:3210" })
+    expect(api.heartbeats[0]).toEqual({ localUrl: "http://localhost:3210", peerApi: 1 })
     expect(ups).toEqual(["started"])
     expect(logs.some((m) => m.includes("cloud: connected"))).toBe(true)
     await waitFor(() => sleep.requestedMs.length === 1)

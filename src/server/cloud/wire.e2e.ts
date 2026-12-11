@@ -12,8 +12,9 @@
  * the fake CF API) → machine pairs with the real api-client (gets connector
  * token + permanent tunnel host) → supervisor connects + heartbeats →
  * browser fetches the app THROUGH the proxy → ws-endpoint (static tunnel WS
- * URL) → direct WebSocket → sidebar snapshot → lockdown → unpair (CF
- * cleanup).
+ * URL) → direct WebSocket → sidebar snapshot → lockdown → a dev-box boots →
+ * delegation from the tunnel machine (the account's main) to the dev-box →
+ * unpair (CF cleanup).
  *
  * Run with `bun run test:cloud`. Requires ../kanna-site with node_modules
  * and a `bun run build` (dist/kanna_site + dist/client) plus kanna's own
@@ -26,9 +27,22 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { Subprocess } from "bun"
-import { PROXY_AUTH_HEADER, type CloudWsEndpointResponse } from "../../shared/cloud-api"
+import {
+  CLOUD_PEER_NOT_MAIN,
+  CLOUD_PEER_TOOLS_PATH,
+  PEER_API_VERSION,
+  PEER_CALLER_HEADER,
+  PROXY_AUTH_HEADER,
+  type CloudFleetResponse,
+  type CloudWsEndpointResponse,
+} from "../../shared/cloud-api"
+import { FakeCodex } from "../__fixtures__/peer-machines"
+import { EventStore } from "../event-store"
+import { createPeerClient, NOT_MAIN_ERROR, PeerCallError } from "../peer-client"
+import { peerLinkChatId } from "../peer-handler"
 import { startKannaServer } from "../server"
 import { createCloudApiClient } from "./api-client"
+import { createFleetCache } from "./fleet"
 import { normalizeCloudIdentity, type CloudIdentity } from "./identity"
 import { createCloudRuntime, type CloudRuntime } from "./index"
 
@@ -64,6 +78,11 @@ let devboxStop: (() => Promise<void>) | null = null
 let devboxRuntime: CloudRuntime | null = null
 let devboxIdentity: CloudIdentity | null = null
 let devboxDataDir = ""
+/** A project on the dev-box, for the main machine to start a chat in. */
+let devboxProjectDir = ""
+let devboxProjectId = ""
+/** The dev-box's Codex: its turns stay open, so a delegated chat starts with no CLI and no model call. */
+const devboxCodex = new FakeCodex()
 
 // Fake Cloudflare API: records the tunnel/DNS lifecycle calls.
 let fakeCf: ReturnType<typeof Bun.serve> | null = null
@@ -167,10 +186,13 @@ async function startHarness() {
 }
 
 /** Browser-side request through the kanna.sh proxy (simulated host header). */
-function proxyFetch(pathname: string, init: RequestInit & { host?: string; session?: boolean } = {}) {
+function proxyFetch(pathname: string, options: Omit<RequestInit, "session"> & { host?: string; session?: boolean } = {}) {
+  // The helper's own options stay out of fetch: Bun's fetch has a `session`
+  // option of its own, and throws on a boolean there.
+  const { host, session, ...init } = options
   const headers = new Headers(init.headers)
-  headers.set("x-kanna-test-host", init.host ?? `${SUBDOMAIN}.kanna.sh`)
-  if (init.session !== false) {
+  headers.set("x-kanna-test-host", host ?? `${SUBDOMAIN}.kanna.sh`)
+  if (session !== false) {
     headers.set("cookie", `kanna_cloud_session=${SESSION_TOKEN}`)
   }
   return fetch(`${controlBase}${pathname}`, { ...init, headers, redirect: "manual" })
@@ -194,6 +216,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
 
     dataDir = await mkdtemp(path.join(tmpdir(), "kanna-wire-e2e-"))
     devboxDataDir = await mkdtemp(path.join(tmpdir(), "kanna-wire-e2e-devbox-"))
+    devboxProjectDir = await mkdtemp(path.join(tmpdir(), "kanna-wire-e2e-devbox-project-"))
   }, 90_000)
 
   afterAll(async () => {
@@ -204,7 +227,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     harness?.kill()
     fakeCf?.stop(true)
     fakeE2b?.stop(true)
-    for (const dir of [dataDir, devboxDataDir]) {
+    for (const dir of [dataDir, devboxDataDir, devboxProjectDir]) {
       if (dir) {
         await rm(dir, { recursive: true, force: true })
       }
@@ -369,29 +392,6 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     expect(spoofed.status).toBe(404)
   })
 
-  test("graceful stop flips the machine offline via the offline signal", async () => {
-    if (!cloudRuntime) throw new Error("runtime missing")
-    await cloudRuntime.stop()
-
-    const response = await proxyFetch("/__cloud/machines")
-    const payload = await response.json() as { machines: Array<{ online: boolean }> }
-    expect(payload.machines[0].online).toBe(false)
-  })
-
-  test("machine: unpair via the contract → CF cleanup, proxy forgets it", async () => {
-    if (!identity) throw new Error("pairing did not run")
-    cfCalls.length = 0
-    const client = createCloudApiClient({ controlUrl: identity.controlUrl })
-    await client.removeMachine(identity.machineToken)
-
-    const paths = cfCalls.map((call) => `${call.method} ${call.path}`)
-    expect(paths.some((p) => p.startsWith("DELETE") && p.includes("/dns_records/wire-dns-id"))).toBe(true)
-    expect(paths.some((p) => p.startsWith("DELETE") && p.includes("/cfd_tunnel/wire-tunnel-uuid"))).toBe(true)
-
-    const response = await proxyFetch("/")
-    expect(response.status).toBe(404)
-  })
-
   // -------------------------------------------------------------------------
   // Dev-box (E2B) flow: the worker provisions a sandbox and injects a
   // complete cloud.json; a REAL kanna server boots from that exact identity
@@ -440,6 +440,13 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     expect(parsed.subdomain).toBe(DEVBOX_SUBDOMAIN)
     devboxIdentity = { ...parsed, controlUrl: `${controlBase}/api/cloud` }
 
+    // A project for the delegation tests below, in the store the server is
+    // about to load. A dev-box gets its projects the same way a laptop does,
+    // from its user; none of that is under test here.
+    const seed = new EventStore(devboxDataDir)
+    await seed.initialize()
+    devboxProjectId = (await seed.openProject(devboxProjectDir)).id
+
     devboxRuntime = createCloudRuntime(devboxIdentity, {
       apiClient: createCloudApiClient({ controlUrl: devboxIdentity.controlUrl }),
       supervisorDeps: {
@@ -455,6 +462,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
       strictPort: true,
       cloud: devboxRuntime,
       trustProxy: true,
+      machine: { codexManager: devboxCodex as never },
     })
     devboxStop = server.stop
     devboxRuntime.start({ localUrl: `http://127.0.0.1:${server.port}` })
@@ -523,6 +531,243 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     expect(rawHealth.status).toBe(200)
   }, 20_000)
 
+  // -------------------------------------------------------------------------
+  // Delegation: both machines are up. The tunnel machine was the account's
+  // first local machine, so it is main; the dev-box is its worker. Every peer
+  // call below goes machine → kanna-site's forward route → the dev-box's
+  // real peer handler, as in production.
+  // -------------------------------------------------------------------------
+
+  /** A machine's own view of the account, asked with its token. */
+  async function fleetAs(machine: CloudIdentity) {
+    const response = await fetch(`${controlBase}/api/cloud/fleet`, {
+      headers: { Authorization: `Bearer ${machine.machineToken}` },
+    })
+    expect(response.status).toBe(200)
+    return await response.json() as CloudFleetResponse
+  }
+
+  /** The forward route, called by hand with a machine's token. */
+  function forward(machine: CloudIdentity, target: string, tool: string, body: unknown = {}) {
+    return fetch(`${controlBase}/api/cloud/peer/${target}/tools/${tool}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${machine.machineToken}` },
+      body: JSON.stringify(body),
+      redirect: "manual",
+    })
+  }
+
+  /** What the dev-box's own sidebar shows, read as its user would on the box. */
+  async function devboxSidebar() {
+    const socket = new WebSocket(`ws://127.0.0.1:${DEVBOX_KANNA_PORT}/ws`)
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("no sidebar snapshot within 10s")), 10_000)
+        socket.addEventListener("open", () => {
+          socket.send(JSON.stringify({ v: 1, type: "subscribe", id: "wire-peer", topic: { type: "sidebar" } }))
+        })
+        socket.addEventListener("message", (event) => {
+          const payload = JSON.parse(String(event.data)) as { type?: string; id?: string }
+          if (payload.type === "snapshot" && payload.id === "wire-peer") {
+            clearTimeout(timer)
+            resolve(String(event.data))
+          }
+        })
+        socket.addEventListener("error", () => {
+          clearTimeout(timer)
+          reject(new Error("websocket error"))
+        })
+      })
+    } finally {
+      socket.close()
+    }
+  }
+
+  test("delegation: the first local machine is main, and both report the peer tools", async () => {
+    if (!identity || !devboxIdentity) throw new Error("both machines must be up")
+    const fleet = await fleetAs(identity)
+    expect(fleet.self).toBe(SUBDOMAIN)
+    const self = fleet.machines.find((machine) => machine.subdomain === SUBDOMAIN)
+    const devbox = fleet.machines.find((machine) => machine.subdomain === DEVBOX_SUBDOMAIN)
+    expect(self).toMatchObject({ main: true, peerApi: PEER_API_VERSION })
+    expect(devbox).toMatchObject({ peerApi: PEER_API_VERSION, kind: "e2b" })
+    expect(devbox?.main).toBeUndefined()
+
+    // The same answer from the dev-box's side, and what each machine's own
+    // peer client makes of it.
+    const seenByDevbox = await fleetAs(devboxIdentity)
+    expect(seenByDevbox.machines.find((machine) => machine.main)?.subdomain).toBe(SUBDOMAIN)
+    const asMain = await createPeerClient({ identity: () => identity, fleet: createFleetCache() }).fleet()
+    expect(asMain.isMain).toBe(true)
+    expect(asMain.targets.map((machine) => machine.subdomain)).toEqual([DEVBOX_SUBDOMAIN])
+    const asDevbox = await createPeerClient({ identity: () => devboxIdentity, fleet: createFleetCache() }).fleet()
+    expect(asDevbox).toEqual({ isMain: false, targets: [] })
+  }, 30_000)
+
+  test("delegation: main's token runs chat tools on the dev-box through the control route", async () => {
+    if (!identity) throw new Error("pairing did not run")
+    const peer = createPeerClient({ identity: () => identity, fleet: createFleetCache() })
+
+    const context = await peer.callPeer(DEVBOX_SUBDOMAIN, "get_context", {}) as {
+      appOrigin: string
+      peerApi: number
+      projects: Array<{ projectId: string }>
+      chat?: unknown
+    }
+    expect(context.appOrigin).toBe(`https://${DEVBOX_SUBDOMAIN}.kanna.sh`)
+    expect(context.peerApi).toBe(PEER_API_VERSION)
+    expect(context.projects.map((project) => project.projectId)).toEqual([devboxProjectId])
+    expect(context.chat).toBeUndefined()
+
+    const created = await peer.callPeer(DEVBOX_SUBDOMAIN, "create_chat", {
+      message: "say hello from the dev-box",
+      title: "Wire delegated chat",
+      delegator: false,
+      projectId: devboxProjectId,
+      provider: "codex",
+    }) as { chatId: string; appUrl: string; createdByChatId: string; parentChatId?: string; hidden?: boolean; status: string }
+    // Started by the link chat for this caller, listed, and nobody's sub-chat.
+    expect(created.createdByChatId).toBe(peerLinkChatId(SUBDOMAIN, 0))
+    expect(created.parentChatId).toBeUndefined()
+    expect(created.hidden).toBeUndefined()
+    expect(created.status).toBe("running")
+    expect(created.appUrl).toBe(`https://${DEVBOX_SUBDOMAIN}.kanna.sh/chat/${created.chatId}`)
+
+    // The work reached the dev-box's agent, sent by the link chat.
+    await waitFor(() => devboxCodex.hasOpenTurn(created.chatId))
+    expect(devboxCodex.turn(created.chatId).content).toContain("say hello from the dev-box")
+    expect(devboxCodex.turn(created.chatId).content).toContain(`"Peer: ${SUBDOMAIN}"`)
+
+    // Both chats are in the dev-box's own sidebar.
+    const sidebar = await devboxSidebar()
+    expect(sidebar).toContain(`"Peer: ${SUBDOMAIN}"`)
+    expect(sidebar).toContain("\"Wire delegated chat\"")
+
+    // The reply comes back by reading the chat, as the peer turn does.
+    devboxCodex.finish(created.chatId, "Hello from the dev-box.")
+    await waitFor(async () => {
+      const read = await peer.callPeer(DEVBOX_SUBDOMAIN, "read_chat", {
+        chatId: created.chatId,
+        after: -1,
+        kinds: ["assistant_text", "result", "interrupted"],
+      }) as { chat: { status: string }; entries: Array<{ kind: string; text: string }> }
+      return read.chat.status === "completed" && read.entries.some((entry) => entry.text === "Hello from the dev-box.")
+    })
+
+    // A chat the caller did not start is as absent as one that does not
+    // exist, and a tool's own refusal is a 400 the caller will not retry.
+    const stranger = await peer.callPeer(DEVBOX_SUBDOMAIN, "read_chat", { chatId: peerLinkChatId(SUBDOMAIN, 0) }).catch((error) => error)
+    expect(stranger).toBeInstanceOf(PeerCallError)
+    expect(stranger).toMatchObject({ final: true, status: 404 })
+    const refused = await peer.callPeer(DEVBOX_SUBDOMAIN, "create_chat", {
+      message: "x", title: "No such project", delegator: false, projectId: "not-a-project",
+    }).catch((error) => error)
+    expect(refused).toMatchObject({ final: true, status: 400 })
+    // A machine that is not on the account, and a tool that is not served.
+    expect((await forward(identity, "no-such-machine", "get_context")).status).toBe(404)
+    expect((await forward(identity, SUBDOMAIN, "get_context")).status).toBe(404)
+    expect((await forward(identity, DEVBOX_SUBDOMAIN, "list_chats")).status).toBe(404)
+  }, 30_000)
+
+  test("delegation: a machine that is not main is refused by the control plane", async () => {
+    if (!identity || !devboxIdentity) throw new Error("both machines must be up")
+    const response = await forward(devboxIdentity, SUBDOMAIN, "get_context")
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: CLOUD_PEER_NOT_MAIN })
+
+    // As the dev-box's own peer client reads that answer.
+    const peer = createPeerClient({ identity: () => devboxIdentity, fleet: createFleetCache() })
+    const error = await peer.callPeer(SUBDOMAIN, "get_context", {}).catch((caught) => caught)
+    expect(error).toMatchObject({ final: true, status: 403, message: NOT_MAIN_ERROR })
+
+    // No token at all.
+    const anonymous = await fetch(`${controlBase}/api/cloud/peer/${DEVBOX_SUBDOMAIN}/tools/get_context`, { method: "POST", body: "{}" })
+    expect(anonymous.status).toBe(401)
+  }, 30_000)
+
+  test("delegation: the peer path answers nobody but the forward route", async () => {
+    if (!identity || !devboxIdentity) throw new Error("both machines must be up")
+    const peerPath = `${CLOUD_PEER_TOOLS_PATH}/get_context`
+    const post = { method: "POST", body: "{}" }
+
+    // A signed-in browser through the proxy, forging the caller header: the
+    // proxy strips it, and the machine sees a proxied request naming nobody.
+    for (const host of [`${DEVBOX_SUBDOMAIN}.kanna.sh`, `${SUBDOMAIN}.kanna.sh`]) {
+      const forged = await proxyFetch(peerPath, {
+        ...post,
+        host,
+        headers: { "Content-Type": "application/json", [PEER_CALLER_HEADER]: SUBDOMAIN },
+      })
+      expect(forged.status).toBe(404)
+      expect(await forged.text()).toBe("Not found")
+    }
+
+    // Raw on the tunnel origin, with the header and without the proxy secret.
+    const raw = await fetch(`${kannaLocalUrl}${peerPath}`, {
+      ...post,
+      headers: { host: identity.tunnelHost, "Content-Type": "application/json", [PEER_CALLER_HEADER]: DEVBOX_SUBDOMAIN },
+    })
+    expect(raw.status).toBe(404)
+    expect(await raw.text()).toBe("Not found")
+    const rawDevbox = await fetch(`http://127.0.0.1:${DEVBOX_KANNA_PORT}${peerPath}`, {
+      ...post,
+      headers: { host: devboxIdentity.tunnelHost, "Content-Type": "application/json", [PEER_CALLER_HEADER]: SUBDOMAIN },
+    })
+    expect(rawDevbox.status).toBe(404)
+
+    // On the machine itself, with the header: still not the app's index.html.
+    const local = await fetch(`http://127.0.0.1:${DEVBOX_KANNA_PORT}${peerPath}`, {
+      ...post,
+      headers: { "Content-Type": "application/json", [PEER_CALLER_HEADER]: SUBDOMAIN },
+    })
+    expect(local.status).toBe(404)
+    expect(await local.text()).toBe("Not found")
+    const localGet = await fetch(`http://127.0.0.1:${DEVBOX_KANNA_PORT}/api/peer/anything`)
+    expect(localGet.status).toBe(404)
+    expect(await localGet.text()).toBe("Not found")
+  }, 30_000)
+
+  test("delegation: only the signed-in account chooses main, and never a dev-box", async () => {
+    const list = await proxyFetch("/api/cloud/machines", { host: "kanna.sh" })
+    const machines = (await list.json() as { machines: Array<{ id: string; subdomain: string }> }).machines
+    const devbox = machines.find((machine) => machine.subdomain === DEVBOX_SUBDOMAIN)
+    if (!devbox) throw new Error("dev-box missing from dashboard list")
+
+    const withSession = await proxyFetch(`/api/cloud/machines/${devbox.id}/main`, { method: "POST", host: "kanna.sh" })
+    expect(withSession.status).toBe(400)
+    const withoutSession = await proxyFetch(`/api/cloud/machines/${devbox.id}/main`, { method: "POST", host: "kanna.sh", session: false })
+    expect(withoutSession.status).toBe(401)
+    // A machine token is not a session.
+    if (!identity) throw new Error("pairing did not run")
+    const withMachineToken = await proxyFetch(`/api/cloud/machines/${machineId}/main`, {
+      method: "POST",
+      host: "kanna.sh",
+      session: false,
+      headers: { Authorization: `Bearer ${identity.machineToken}` },
+    })
+    expect(withMachineToken.status).toBe(401)
+
+    // Nothing moved.
+    const fleet = await fleetAs(identity)
+    expect(fleet.machines.filter((machine) => machine.main).map((machine) => machine.subdomain)).toEqual([SUBDOMAIN])
+  }, 30_000)
+
+  test("delegation: a heartbeat without peerApi takes the machine out of the targets", async () => {
+    if (!identity || !devboxIdentity) throw new Error("both machines must be up")
+    // What a machine on a version before the peer tools sends. Last in this
+    // block: the dev-box's own next heartbeat, two minutes out, restores it.
+    const client = createCloudApiClient({ controlUrl: devboxIdentity.controlUrl })
+    await client.heartbeat(devboxIdentity.machineToken, { localUrl: `http://127.0.0.1:${DEVBOX_KANNA_PORT}` })
+
+    const fleet = await fleetAs(identity)
+    const devbox = fleet.machines.find((machine) => machine.subdomain === DEVBOX_SUBDOMAIN)
+    expect(devbox).toBeDefined()
+    expect(devbox?.peerApi).toBeUndefined()
+    expect((await forward(identity, DEVBOX_SUBDOMAIN, "get_context")).status).toBe(404)
+    const targets = (await createPeerClient({ identity: () => identity, fleet: createFleetCache() }).fleet()).targets
+    expect(targets).toEqual([])
+  }, 30_000)
+
   test("dashboard: delete dev-box → sandbox killed, proxy forgets it", async () => {
     // Find the dev-box id via the dashboard list.
     const list = await proxyFetch("/api/cloud/machines", { host: "kanna.sh" })
@@ -546,6 +791,32 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     devboxRuntime = null
     const after = await proxyFetch("/", { host: `${DEVBOX_SUBDOMAIN}.kanna.sh` })
     expect(after.status).toBe(404)
+  })
+
+  // The tunnel machine's teardown comes after the dev-box and the delegation
+  // tests, which need it online and paired as the account's main machine.
+
+  test("graceful stop flips the machine offline via the offline signal", async () => {
+    if (!cloudRuntime) throw new Error("runtime missing")
+    await cloudRuntime.stop()
+
+    const response = await proxyFetch("/__cloud/machines")
+    const payload = await response.json() as { machines: Array<{ subdomain: string; online: boolean }> }
+    expect(payload.machines.find((machine) => machine.subdomain === SUBDOMAIN)?.online).toBe(false)
+  })
+
+  test("machine: unpair via the contract → CF cleanup, proxy forgets it", async () => {
+    if (!identity) throw new Error("pairing did not run")
+    cfCalls.length = 0
+    const client = createCloudApiClient({ controlUrl: identity.controlUrl })
+    await client.removeMachine(identity.machineToken)
+
+    const paths = cfCalls.map((call) => `${call.method} ${call.path}`)
+    expect(paths.some((p) => p.startsWith("DELETE") && p.includes("/dns_records/wire-dns-id"))).toBe(true)
+    expect(paths.some((p) => p.startsWith("DELETE") && p.includes("/cfd_tunnel/wire-tunnel-uuid"))).toBe(true)
+
+    const response = await proxyFetch("/")
+    expect(response.status).toBe(404)
   })
 
   // -------------------------------------------------------------------------

@@ -13,8 +13,9 @@ import { getCodexReasoningOptions, providerHasKannaTools } from "../shared/types
 import { buildAgentToAgentNote, type AgentToAgentTurn } from "./agent-to-agent"
 import type { ChatChange, ChatCommands } from "./chat-commands"
 import type { EventStore } from "./event-store"
-import type { ChatRecord } from "./events"
+import type { ChatRecord, ChatRemote } from "./events"
 import { renderToolResultContent } from "./handoff"
+import { NOT_MAIN_ERROR, type PeerClient } from "./peer-client"
 import { getServerProviderCatalog, normalizeServerModel, SERVER_PROVIDERS } from "./provider-catalog"
 import {
   computeFirstRun,
@@ -129,6 +130,11 @@ interface OrchestratorArgs {
   now?: () => number
   /** Tests shorten it. See `CLOSE_OUT_GRACE_MS`. */
   closeOutGraceMs?: number
+  /**
+   * Reaches the account's other machines (`peer-client.ts`). Without it, as
+   * in tests and on a machine that never paired, nothing here delegates.
+   */
+  peer?: PeerClient
 }
 
 /**
@@ -184,6 +190,8 @@ export interface AgentChatSummary {
   hidden?: true
   /** It hands work to the chats under it instead of doing it. See `ChatRecord.delegator`. */
   delegator?: true
+  /** Its work runs on this other machine of the account. See `ChatRecord.remote`. */
+  machine?: string
   /** Settings staged for its next turn (`update_chat`). See `ChatNextRun`. */
   nextRun?: { provider: AgentProvider; model?: string; effort?: string; planMode: boolean }
   forkedFromChatId?: string
@@ -413,6 +421,7 @@ export class ChatOrchestrator {
   /** Sub-chats waiting out `closeOutGraceMs` before their last report. See `closeOutDue`. */
   private readonly closeOuts = new Map<string, { ready: boolean; timer?: ReturnType<typeof setTimeout> }>()
   private readonly closeOutGraceMs: number
+  private readonly peer: PeerClient | null
   private childIndex: { version: number; byParent: Map<string, ChatRecord[]> } | null = null
   private bootSweep: ReturnType<typeof setTimeout> | null = null
 
@@ -424,6 +433,7 @@ export class ChatOrchestrator {
     this.onError = args.onError ?? (() => {})
     this.now = args.now ?? Date.now
     this.closeOutGraceMs = args.closeOutGraceMs ?? CLOSE_OUT_GRACE_MS
+    this.peer = args.peer ?? null
     this.schedules = new ScheduleRunner({
       store: this.store,
       fire: (schedule) => this.fireSchedule(schedule),
@@ -631,6 +641,7 @@ export class ChatOrchestrator {
       ...(chat.adopted ? { adopted: true as const } : {}),
       ...(chat.hidden ? { hidden: true as const } : {}),
       ...(chat.delegator ? { delegator: true as const } : {}),
+      ...(chat.remote ? { machine: chat.remote.machine } : {}),
       ...(chat.nextRun ? { nextRun: summarizeNextRun(chat.nextRun) } : {}),
       ...(chat.forkedFromChatId ? { forkedFromChatId: chat.forkedFromChatId } : {}),
       ...(chat.createdByChatId ? { createdByChatId: chat.createdByChatId } : {}),
@@ -808,13 +819,15 @@ export class ChatOrchestrator {
 
   // ── Reads ──────────────────────────────────────────────────────────────
 
-  getContext(actorChatId: string) {
-    const chat = this.requireChat(actorChatId)
-    const project = this.store.getProject(chat.projectId)
+  /**
+   * The part of `get_context` that is about this machine and no chat: what
+   * another machine is told when it asks what it can start here
+   * (`peer-handler.ts`).
+   */
+  peerContext() {
     return {
       now: iso(this.now()),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      chat: { ...this.summarize(chat), projectPath: project?.localPath },
       projects: this.store.listProjects().map((entry) => ({
         projectId: entry.id,
         title: entry.sidebarTitle ?? entry.title,
@@ -830,6 +843,54 @@ export class ChatOrchestrator {
       })),
       limits: { maxDepth: MAX_CHAT_DEPTH, maxLiveChats: MAX_LIVE_CHATS },
     }
+  }
+
+  async getContext(actorChatId: string) {
+    const chat = this.requireChat(actorChatId)
+    const project = this.store.getProject(chat.projectId)
+    const { now, timeZone, ...machineContext } = this.peerContext()
+    // Offered only on the account's main machine: no other may delegate, and
+    // an agent shown machines it cannot use would try them.
+    const fleet = await this.peer?.fleet()
+    return {
+      now,
+      timeZone,
+      chat: { ...this.summarize(chat), projectPath: project?.localPath },
+      ...machineContext,
+      ...(fleet?.isMain ? {
+        machines: fleet.targets.map((entry) => ({
+          name: entry.subdomain,
+          title: entry.name,
+          online: entry.online,
+          kind: entry.kind ?? "local",
+        })),
+      } : {}),
+    }
+  }
+
+  /**
+   * `get_context` with `machine`: that machine's own answer. Its projects
+   * and models are what a chat started there is given, and they are not this
+   * machine's.
+   */
+  async getMachineContext(name: string) {
+    const machine = await this.requireTarget(name)
+    return { machine, ...(await this.peer!.callPeer(machine, "get_context", {}) as Record<string, unknown>) }
+  }
+
+  /**
+   * The machine as kanna.sh names it, when this machine may hand it work.
+   * Being main is the whole rule, and so the whole guard against work passed
+   * on from machine to machine: a worker is never main.
+   */
+  private async requireTarget(name: string) {
+    const fleet = await this.peer?.fleet()
+    if (!fleet?.isMain) throw new Error(NOT_MAIN_ERROR)
+    const machine = name.trim().toLowerCase()
+    if (!fleet.targets.some((entry) => entry.subdomain === machine)) {
+      throw new Error(`"${name}" is not a machine this one can delegate to. get_context lists the machines.`)
+    }
+    return machine
   }
 
   listChats(input: {
@@ -1042,8 +1103,11 @@ export class ChatOrchestrator {
      * other chat follows Delegator mode, as the user's own do (`ChatCommands.create`).
      */
     delegator?: boolean
+    /** Runs it on another machine of the account, in `projectId` there. See `createRemoteChat`. */
+    machine?: string
   }) {
     const caller = this.requireChat(actorChatId)
+    if (input.machine !== undefined) return this.createRemoteChat(caller, { ...input, machine: input.machine })
     // A delegator's chats are always under it. See the note at the top.
     const subchat = this.isDelegating(caller) ? true : input.subchat ?? true
     const hidden = input.showInSidebar === undefined ? subchat : !input.showInSidebar
@@ -1070,6 +1134,109 @@ export class ChatOrchestrator {
     await this.send(actorChatId, chat, input.message, run, { report: subchat })
     this.push(created.changed!)
     return this.summarize(this.requireChat(chat.id))
+  }
+
+  /**
+   * A chat whose work runs on another machine. Here it is an ordinary hidden
+   * sub-chat, so its report, its place in the task log and the parent's wait
+   * all work as for any other. What differs is its turn (`peer-turn.ts`),
+   * which the coordinator picks by `ChatRecord.remote`.
+   *
+   * The provider, model and effort are the worker's to check: its catalog is
+   * not this machine's, so they are passed on as given. The plan-mode
+   * ceiling is this machine's rule, and is applied here.
+   */
+  private async createRemoteChat(caller: ChatRecord, input: RunOptions & {
+    message: string
+    title?: string
+    projectId?: string
+    subchat?: boolean
+    showInSidebar?: boolean
+    delegator?: boolean
+    machine: string
+  }) {
+    const machine = await this.requireTarget(input.machine)
+    if (!input.projectId) {
+      throw new Error(`create_chat with machine needs projectId: a project on ${machine}. get_context with machine lists them.`)
+    }
+    // Its result has nowhere to go but back here, and stopping it from here
+    // is the only handle this machine has on it.
+    if (input.subchat === false) throw new Error("A chat on another machine is always a sub-chat of this one. Leave subchat unset.")
+    this.checkBudget(caller.id)
+    const planMode = this.remotePlanMode(caller.id, input.planMode)
+    const remote: ChatRemote = {
+      machine,
+      projectId: input.projectId,
+      delegator: Boolean(input.delegator),
+      ...(input.provider !== undefined ? { provider: input.provider } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      ...(planMode !== undefined ? { planMode } : {}),
+    }
+    const created = await this.commands.create(caller.projectId, {
+      createdByChatId: caller.id,
+      parentChatId: caller.id,
+      // Never a delegator here: there is no agent on this machine to delegate.
+    }, { hidden: input.showInSidebar !== true, delegator: false, remote })
+    const chat = this.requireChat(created.result.chatId)
+    if (input.title?.trim()) await this.commands.rename(chat.id, input.title)
+    await this.send(caller.id, chat, input.message, this.localRunFor(chat, remote, caller), { report: true })
+    this.push(created.changed!)
+    return this.summarize(this.requireChat(chat.id))
+  }
+
+  /** The plan-mode ceiling of `resolveRun`, for a chat on another machine. Undefined leaves the worker's chat as it is. */
+  private remotePlanMode(actorChatId: string, requested: boolean | undefined) {
+    if (!this.agent.isPlanning(actorChatId)) return requested
+    if (requested === false) {
+      throw new Error("This chat is in plan mode, so a chat it starts or messages must be in plan mode too.")
+    }
+    return true
+  }
+
+  /**
+   * What a remote chat's turn is started with on this machine. None of it
+   * picks what runs: the peer turn sends `remote` and ignores these. The
+   * provider is only the label the chat record carries here, so it is one
+   * this machine knows.
+   */
+  private localRunFor(chat: ChatRecord, remote: ChatRemote, caller?: ChatRecord): ReturnType<ChatOrchestrator["resolveRun"]> {
+    const named = SERVER_PROVIDERS.find((entry) => entry.id === remote.provider)?.id
+    return {
+      provider: named ?? chat.provider ?? caller?.provider ?? "claude",
+      model: undefined,
+      effort: undefined,
+      planMode: remote.planMode ?? chat.planMode,
+      autoPlan: false,
+    }
+  }
+
+  /**
+   * Run settings a message or `update_chat` names for a chat on another
+   * machine. They are kept on the chat (`ChatRecord.remote`), where its next
+   * turn reads them, and are not checked against this machine's catalog: a
+   * model only the worker has is the worker's to accept. Returns the settings
+   * to put back if what follows fails, or null when nothing changed.
+   */
+  private async stageRemoteRun(actorChatId: string, chat: ChatRecord, requested: RunOptions) {
+    const previous = chat.remote!
+    const planMode = this.remotePlanMode(actorChatId, requested.planMode)
+    const next: ChatRemote = { ...previous }
+    // As in `resolveRun`: a model belongs to its provider and an effort to its model.
+    if (requested.provider !== undefined && requested.provider !== previous.provider) {
+      next.provider = requested.provider
+      delete next.model
+      delete next.effort
+    }
+    if (requested.model !== undefined && requested.model !== previous.model) {
+      next.model = requested.model
+      delete next.effort
+    }
+    if (requested.effort !== undefined) next.effort = requested.effort
+    if (planMode !== undefined) next.planMode = planMode
+    if (JSON.stringify(next) === JSON.stringify(previous)) return null
+    await this.store.setChatRemote(chat.id, next)
+    return previous
   }
 
   async forkChat(actorChatId: string, input: RunOptions & {
@@ -1137,7 +1304,10 @@ export class ChatOrchestrator {
       throw new Error("A chat cannot message itself. Use set_schedule to send this chat a message later.")
     }
     const target = this.requireChat(input.chatId)
-    const run = this.resolveRun(actorChatId, input, this.ownRun(target))
+    // A chat on another machine keeps its own run settings, written just
+    // before the send (`stageRemoteRun`). Only the refusal comes this early.
+    if (target.remote) this.remotePlanMode(actorChatId, input.planMode)
+    const localRun = target.remote ? null : this.resolveRun(actorChatId, input, this.ownRun(target))
     // Before the send: the turn it starts is told who its parent is, and the
     // report it earns is addressed by the link.
     const delegating = this.isDelegating(this.requireChat(actorChatId))
@@ -1158,6 +1328,8 @@ export class ChatOrchestrator {
       await this.commands.rename(target.id, title)
       this.push({ sidebar: true, chatIds: [target.id] })
     }
+    const formerRemote = target.remote ? await this.stageRemoteRun(actorChatId, target, input) : null
+    const run = localRun ?? this.localRunFor(target, this.requireChat(target.id).remote!)
     let sent: { queuedMessageId?: string }
     try {
       sent = await this.send(actorChatId, target, input.message, run, {
@@ -1168,6 +1340,7 @@ export class ChatOrchestrator {
     } catch (error) {
       // The caller is told the send failed, so nothing of it may remain.
       if (previousTitle !== null) await this.commands.rename(target.id, previousTitle).catch(() => {})
+      if (formerRemote) await this.store.setChatRemote(target.id, formerRemote).catch(() => {})
       await adoption?.undo().catch(() => {})
       throw error
     }
@@ -1349,7 +1522,10 @@ export class ChatOrchestrator {
     const staging = input.provider !== undefined || input.model !== undefined || input.effort !== undefined || input.planMode !== undefined
     // The rules a message's settings follow, the plan-mode ceiling among them:
     // a chat in plan mode cannot stage its way out of it, its own next turn included.
-    const run = staging ? this.resolveRun(actorChatId, input, this.ownRun(chat)) : null
+    // For a chat on another machine they go on the chat itself, where its
+    // next turn reads them, and there is nothing to stage here.
+    if (staging && chat.remote) await this.stageRemoteRun(actorChatId, chat, input)
+    const run = staging && !chat.remote ? this.resolveRun(actorChatId, input, this.ownRun(chat)) : null
     const flipsRole = input.delegator !== undefined && input.delegator !== Boolean(chat.delegator)
     if (flipsRole && input.delegator) this.checkCanDelegate(run?.provider ?? chat.provider)
     const changes: Array<ChatChange | null> = []

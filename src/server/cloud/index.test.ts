@@ -61,7 +61,7 @@ describe("createCloudRuntime direct mode", () => {
     const ups: string[] = []
     runtime.start({ localUrl: "http://localhost:3210", onTunnelUp: (kind) => ups.push(kind) })
     await waitFor(() => heartbeats.length === 1)
-    expect(heartbeats[0]).toEqual({ localUrl: "http://localhost:3210" })
+    expect(heartbeats[0]).toEqual({ localUrl: "http://localhost:3210", peerApi: 1 })
     expect(ups).toEqual(["started"])
 
     // Idempotent start.

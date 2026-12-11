@@ -4,8 +4,11 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import {
   CLOUD_PAIR_SESSION_PATH,
+  CLOUD_PEER_TOOLS_PATH,
   CLOUD_WS_ENDPOINT_PATH,
   DEFAULT_CLOUD_CONTROL_URL,
+  PEER_API_VERSION,
+  PEER_CALLER_HEADER,
   PROXY_AUTH_HEADER,
   type CloudWsEndpointResponse,
 } from "../../shared/cloud-api"
@@ -287,6 +290,46 @@ describe("server cloud integration", () => {
     })
 
     expect(await response.json() as { status: string }).toEqual({ status: "unsupported" })
+  })
+
+  test("the peer tools answer only a proxied request that names its caller, and never fall through to the app", async () => {
+    const server = await startCloudServer({ port: 4375, cloud: fakeCloudRuntime() })
+    const base = `http://127.0.0.1:${server.port}`
+    const peerPath = `${CLOUD_PEER_TOOLS_PATH}/get_context`
+    const post = (headers: Record<string, string>, pathname = peerPath) =>
+      fetch(`${base}${pathname}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: "{}" })
+    const proxied = { host: "tun-m1.kanna.sh", [PROXY_AUTH_HEADER]: PROXY_SECRET }
+    const expectNotFound = async (response: Response) => {
+      expect(response.status).toBe(404)
+      expect(await response.text()).toBe("Not found")
+    }
+
+    // As kanna.sh's forward route sends it.
+    const forwarded = await post({ ...proxied, [PEER_CALLER_HEADER]: "main-mac" })
+    expect(forwarded.status).toBe(200)
+    expect(await forwarded.json()).toMatchObject({ appOrigin: IDENTITY.appOrigin, peerApi: PEER_API_VERSION, projects: [] })
+
+    // What the browser proxy forwards never carries the caller header.
+    await expectNotFound(await post(proxied))
+    // Local and raw-tunnel requests, header or not. A local one would
+    // otherwise get index.html from the SPA fallback.
+    await expectNotFound(await post({ [PEER_CALLER_HEADER]: "main-mac" }))
+    await expectNotFound(await post({ host: "tun-m1.kanna.sh", [PEER_CALLER_HEADER]: "main-mac" }))
+    await expectNotFound(await post({ host: "tun-m1.kanna.sh", [PROXY_AUTH_HEADER]: "wrong-secret", [PEER_CALLER_HEADER]: "main-mac" }))
+    await expectNotFound(await fetch(`${base}${peerPath}`))
+    await expectNotFound(await fetch(`${base}/api/peer/anything/else`))
+    await expectNotFound(await post({ ...proxied, [PEER_CALLER_HEADER]: "main-mac" }, `${CLOUD_PEER_TOOLS_PATH}/list_chats`))
+  })
+
+  test("a machine that is not paired serves no peer tools", async () => {
+    const server = await startCloudServer({ port: 4376 })
+    const response = await fetch(`http://127.0.0.1:${server.port}${CLOUD_PEER_TOOLS_PATH}/get_context`, {
+      method: "POST",
+      headers: { "content-type": "application/json", [PEER_CALLER_HEADER]: "main-mac" },
+      body: "{}",
+    })
+    expect(response.status).toBe(404)
+    expect(await response.text()).toBe("Not found")
   })
 
   test("without cloud there is no tunnel guard, and a name the server does not know is still refused", async () => {

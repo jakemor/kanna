@@ -10,6 +10,7 @@
  * Fully DI'd (sleep, intervals) so tests drive it deterministically.
  */
 
+import { PEER_API_VERSION } from "../../shared/cloud-api"
 import type { CloudApiClient } from "./api-client"
 import { CloudApiError } from "./api-client"
 import type { CloudIdentity } from "./identity"
@@ -61,7 +62,7 @@ export function startCloudHeartbeatLoop(args: HeartbeatLoopArgs): CloudHeartbeat
       try {
         // The client bounds the request (CONTROL_PLANE_REQUEST_TIMEOUT_MS);
         // the signal cancels it on stop().
-        await args.apiClient.heartbeat(args.identity.machineToken, { localUrl: args.localUrl }, {
+        await args.apiClient.heartbeat(args.identity.machineToken, { localUrl: args.localUrl, peerApi: PEER_API_VERSION }, {
           signal: abortController.signal,
         })
         if (!hasEverConnected) {

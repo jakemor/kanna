@@ -35,6 +35,8 @@ import { backfillTouchedFileBases } from "./touched-file-backfill"
 import { resumeInterruptedTurns } from "./resume-turns"
 import { ChatOrchestrator } from "./orchestrator"
 import { createChatCommands } from "./chat-commands"
+import { createPeerClient } from "./peer-client"
+import { createPeerHandler, PEER_PATH_PREFIX } from "./peer-handler"
 import { discoverProjects, type DiscoveredProject } from "./discovery"
 import { KeybindingsManager } from "./keybindings"
 import { PROJECT_ICON_URL_PREFIX, ProjectIcons, resolveProjectIconPath } from "./project-icons"
@@ -329,9 +331,16 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
   // the probes below refresh them.
   const modelCache = new ProviderModelCache(path.join(store.dataDir, "provider-models.json"))
   await modelCache.load()
+  // The account's machines, as kanna.sh lists them: for the sidebar's picker
+  // (`CLOUD_FLEET_PATH`) and for delegation, which asks it who is main.
+  const fleet = createFleetCache()
+  // Delegation to the account's other machines. The identity is read each
+  // time, since pairing can attach one after boot (`pairSession` below).
+  const peer = createPeerClient({ identity: () => cloud?.identity ?? null, fleet })
   const agent = new AgentCoordinator({
     store,
     toolGateway,
+    peer,
     analytics,
     modelCache,
     codexManager,
@@ -372,6 +381,19 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
       void router.broadcastChatChange(change)
     },
     onError: (message) => console.warn(`${LOG_PREFIX} ${message}`),
+    peer,
+  })
+  // The other end of delegation: the chat tools this machine runs for the
+  // account's main one.
+  const handlePeerRequest = createPeerHandler({
+    store,
+    orchestrator,
+    commands: chatCommands,
+    identity: () => cloud?.identity ?? null,
+    machineName: machineDisplayName,
+    push: (change) => {
+      void router.broadcastChatChange(change)
+    },
   })
   agent.orchestration = orchestrator
   agent.onChatSettled = (chatId) => orchestrator.handleChatSettled(chatId)
@@ -567,8 +589,6 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
   // One-click cloud setup: the sidebar asks for a claim URL, the user opens
   // it (or scans it) on any device, and pairing lands back here — credentials
   // to ~/.kanna/cloud.json and the tunnel up, without restarting kanna.
-  const fleet = createFleetCache()
-
   const pairSession =
     options.allowCloudPairing && !cloud
       ? createPairSessionManager({
@@ -639,6 +659,14 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
           // return index.html with a 200).
           if (url.pathname === CLOUD_BROWSER_PATH_PREFIX || url.pathname.startsWith(`${CLOUD_BROWSER_PATH_PREFIX}/`)) {
             return withOriginAgentCluster(Response.json({ error: "Not found" }, { status: 404 }))
+          }
+
+          // The peer tools answer for themselves, whatever the request's
+          // class, and before any branch below can: an unserved path under
+          // the prefix would otherwise reach `serveStatic` for a local or
+          // proxied request and come back as index.html with a 200.
+          if (url.pathname.startsWith(PEER_PATH_PREFIX)) {
+            return withOriginAgentCluster(await handlePeerRequest(req, url, requestClass))
           }
 
           const upgradeWebSocket = () => {

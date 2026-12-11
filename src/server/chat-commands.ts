@@ -3,6 +3,7 @@ import { providerHasKannaTools, type MessageSource } from "../shared/types"
 import type { AgentCoordinator } from "./agent"
 import type { AnalyticsReporter } from "./analytics"
 import type { EventStore } from "./event-store"
+import type { ChatRemote } from "./events"
 
 /**
  * What can be done to a chat, each action defined once.
@@ -82,7 +83,7 @@ export function createChatCommands({ store, agent, analytics, delegatorMode }: C
     async create(
       projectId: string,
       lineage?: ChatLineage,
-      options?: { delegator?: boolean; chatId?: string; hidden?: boolean },
+      options?: { delegator?: boolean; chatId?: string; hidden?: boolean; remote?: ChatRemote },
     ): Promise<ChatCommandOutcome<{ chatId: string }>> {
       const delegator = options?.delegator ?? (!lineage?.parentChatId && Boolean(delegatorMode?.()))
       const chat = await store.createChat(projectId, lineage, { ...options, delegator })

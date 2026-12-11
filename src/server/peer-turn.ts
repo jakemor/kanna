@@ -1,0 +1,270 @@
+/**
+ * The turn of a chat whose work runs on another machine (`ChatRecord.remote`).
+ *
+ * To the coordinator it is one more `HarnessTurn`, so the chat gets everything
+ * a sub-chat has: a transcript, a status, a report to its parent. What it does
+ * is forward the prompt to the worker's chat through kanna.sh
+ * (`peer-client.ts`), then read that chat's transcript on a timer and mirror
+ * each reply here, until the worker's chat has settled.
+ *
+ * The session token is `<worker chat id>:<cursor>`, the index of the last
+ * transcript entry mirrored. It is how a later turn, or this one resumed
+ * after a restart, knows which chat to message and where to read on from.
+ */
+
+import type { AgentProvider, TranscriptEntry } from "../shared/types"
+import { AsyncQueue } from "./async-queue"
+import type { ChatRemote } from "./events"
+import type { HarnessEvent, HarnessTurn } from "./harness-types"
+import { PeerCallError, type PeerClient } from "./peer-client"
+import { timestamped } from "./transcript"
+
+const POLL_MS = 3_000
+const MAX_BACKOFF_MS = 60_000
+/**
+ * What is read from the worker's chat. Its replies are mirrored. An error
+ * `result` and an `interrupted` are read for their words: a turn that failed
+ * there often said nothing else, and the parent's report needs the reason.
+ */
+const READ_KINDS = ["assistant_text", "result", "interrupted"] as const
+/** The worker's chat, or something under it, still has work going or is waiting on a person. */
+const UNSETTLED = new Set(["running", "waiting_on_subagent", "waiting_on_subchats", "needs_input"])
+/**
+ * One poll can land between a turn ending and the queued one behind it
+ * starting, and read as finished. Two in a row cannot.
+ */
+const SETTLED_POLLS = 2
+
+export interface PeerTurnArgs {
+  /** The chat's provider on this machine. A label only: the worker picks what runs. */
+  provider: AgentProvider
+  remote: ChatRemote
+  title: string
+  /** The prompt as typed. Attachments stay behind: they are paths on this machine. */
+  content: string
+  sessionToken: string | null
+  steered?: boolean
+  /** A turn a shutdown cut short, picked back up: the worker already has its prompt. */
+  resumed?: boolean
+  callPeer: PeerClient["callPeer"]
+  pollMs?: number
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+  now?: () => number
+}
+
+interface ReadPage {
+  chat?: { status?: string }
+  entries?: Array<{
+    index: number
+    kind: string
+    text: string
+    truncated?: boolean
+    textOffset?: number
+    totalChars?: number
+  }>
+  next?: Record<string, unknown>
+}
+
+export function formatPeerSessionToken(chatId: string, cursor: number) {
+  return `${chatId}:${cursor}`
+}
+
+export function parsePeerSessionToken(token: string | null | undefined): { chatId: string; cursor: number } | null {
+  if (!token) return null
+  const split = token.lastIndexOf(":")
+  if (split <= 0) return null
+  const cursor = Number(token.slice(split + 1))
+  if (!Number.isInteger(cursor) || cursor < -1) return null
+  return { chatId: token.slice(0, split), cursor }
+}
+
+function abortableSleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason)
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort)
+      resolve()
+    }, ms)
+    const abort = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal.addEventListener("abort", abort, { once: true })
+  })
+}
+
+/** The run settings the agent gave, as the worker's tools take them. Unset ones are the worker's to choose. */
+function runOptions(remote: ChatRemote) {
+  return {
+    ...(remote.provider !== undefined ? { provider: remote.provider } : {}),
+    ...(remote.model !== undefined ? { model: remote.model } : {}),
+    ...(remote.effort !== undefined ? { effort: remote.effort } : {}),
+    ...(remote.planMode !== undefined ? { planMode: remote.planMode } : {}),
+  }
+}
+
+export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
+  const { remote } = args
+  const pollMs = args.pollMs ?? POLL_MS
+  const sleep = args.sleep ?? abortableSleep
+  const now = args.now ?? Date.now
+  const events = new AsyncQueue<HarnessEvent>()
+  const abort = new AbortController()
+  const { signal } = abort
+
+  // The worker's chat id, once there is one. `interrupt` waits on it: a stop
+  // that lands while the chat is still being made must still reach it.
+  let resolveChatId!: (chatId: string | null) => void
+  const remoteChatId = new Promise<string | null>((resolve) => { resolveChatId = resolve })
+
+  const emit = <T extends Omit<TranscriptEntry, "_id" | "createdAt">>(entry: T) => {
+    events.push({ type: "transcript", entry: timestamped(entry) })
+  }
+
+  /** One call, tried again for as long as the failure is one that can pass. */
+  async function call(tool: string, input: Record<string, unknown>) {
+    let delay = pollMs
+    for (;;) {
+      try {
+        return await args.callPeer(remote.machine, tool, input, { signal })
+      } catch (error) {
+        signal.throwIfAborted()
+        if (!(error instanceof PeerCallError) || error.final) throw error
+        // The worker is asleep, restarting or offline. Its chat keeps running
+        // there, so this turn waits for it instead of failing.
+        await sleep(delay, signal)
+        delay = Math.min(delay * 2, MAX_BACKOFF_MS)
+      }
+    }
+  }
+
+  async function run() {
+    const startedAt = now()
+    let failure = null as string | null
+    try {
+      let position = parsePeerSessionToken(args.sessionToken)
+      if (!position) {
+        if (args.resumed) throw new Error(`Nothing was started on ${remote.machine} to pick back up.`)
+        const created = await call("create_chat", {
+          message: args.content,
+          title: args.title,
+          projectId: remote.projectId,
+          delegator: remote.delegator,
+          ...runOptions(remote),
+        }) as { chatId?: unknown; appUrl?: unknown }
+        if (typeof created.chatId !== "string") throw new Error(`${remote.machine} did not say which chat it started.`)
+        // -1 reads from the first entry: `read_chat` returns what comes after the cursor.
+        position = { chatId: created.chatId, cursor: -1 }
+        resolveChatId(position.chatId)
+        events.push({ type: "session_token", sessionToken: formatPeerSessionToken(position.chatId, position.cursor) })
+        emit({
+          kind: "assistant_text",
+          text: `Running on ${remote.machine}${typeof created.appUrl === "string" ? `: ${created.appUrl}` : "."}`,
+        })
+      } else {
+        resolveChatId(position.chatId)
+        if (!args.resumed) {
+          await call("send_message", {
+            chatId: position.chatId,
+            message: args.content,
+            // Required by the tool. The worker's chat was titled with this one's.
+            title: args.title,
+            delivery: args.steered ? "steer" : "queue",
+            ...runOptions(remote),
+          })
+        }
+      }
+
+      /** Mirrors everything after the cursor and returns the chat's status. */
+      const drain = async (at: { chatId: string; cursor: number }) => {
+        let request: Record<string, unknown> = { after: at.cursor, kinds: READ_KINDS }
+        // An entry over a page's size comes in pieces, each a page of its own.
+        // They are joined here, and the cursor moves only past a whole entry,
+        // so a restart mid-entry reads it again from its start.
+        let partial = null as { index: number; text: string } | null
+        for (;;) {
+          const page = await call("read_chat", { chatId: at.chatId, ...request }) as ReadPage
+          for (const entry of page.entries ?? []) {
+            let text = entry.text
+            if (entry.truncated) {
+              if (partial?.index === entry.index) text = partial.text + text
+              const end = (entry.textOffset ?? 0) + entry.text.length
+              if (end < (entry.totalChars ?? end)) {
+                partial = { index: entry.index, text }
+                continue
+              }
+            }
+            partial = null
+            if (entry.kind === "assistant_text") emit({ kind: "assistant_text", text })
+            else if (entry.kind === "result") failure = text
+            else if (entry.kind === "interrupted") failure = `The chat was stopped on ${remote.machine}.`
+            at.cursor = entry.index
+            // After the entry, so a crash between the two repeats a reply
+            // on resume and never loses one.
+            events.push({ type: "session_token", sessionToken: formatPeerSessionToken(at.chatId, at.cursor) })
+          }
+          if (!page.next) return page.chat?.status ?? "idle"
+          request = page.next
+        }
+      }
+
+      let settled = 0
+      for (;;) {
+        const status = await drain(position)
+        settled = UNSETTLED.has(status) ? 0 : settled + 1
+        if (settled >= SETTLED_POLLS) {
+          const ok = status === "completed" || status === "idle"
+          emit({
+            kind: "result",
+            subtype: ok ? "success" : "error",
+            isError: !ok,
+            durationMs: now() - startedAt,
+            result: ok ? "" : failure ?? (status === "cancelled"
+              ? `The chat was stopped on ${remote.machine}.`
+              : `The chat on ${remote.machine} failed.`),
+          })
+          return
+        }
+        await sleep(pollMs, signal)
+      }
+    } catch (error) {
+      // Closed: a stop, a steer or a shutdown. The coordinator has written
+      // how the turn ended, and the worker's chat is left as it is.
+      if (signal.aborted) return
+      emit({
+        kind: "result",
+        subtype: "error",
+        isError: true,
+        durationMs: now() - startedAt,
+        result: error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      resolveChatId(null)
+      events.finish()
+    }
+  }
+
+  void run()
+
+  const close = () => {
+    abort.abort()
+    events.finish()
+  }
+
+  return {
+    provider: args.provider,
+    stream: events,
+    /**
+     * A stop: the worker's chat is stopped too. One try, with no retry: the
+     * coordinator gives it a few seconds and closes the turn either way, so
+     * a worker that cannot be reached keeps its chat running.
+     */
+    async interrupt() {
+      const chatId = await remoteChatId
+      if (chatId) await args.callPeer(remote.machine, "cancel_chat", { chatId }).catch(() => {})
+      close()
+    },
+    /** A steer or a shutdown: stop reading. The worker's chat runs on. */
+    close,
+  }
+}

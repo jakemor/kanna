@@ -22,6 +22,7 @@ import {
   onCloudflaredInstalled,
   type CloudflaredInstalledEvent,
 } from "../cloudflared-updater"
+import { PEER_API_VERSION } from "../../shared/cloud-api"
 import { startShareTunnel, type StartedShareTunnel } from "../share"
 import type { CloudApiClient } from "./api-client"
 import { CloudApiError, CONTROL_PLANE_REQUEST_TIMEOUT_MS } from "./api-client"
@@ -258,7 +259,7 @@ export function startCloudTunnelSupervisor(args: TunnelSupervisorArgs): CloudTun
     const startedAt = nowImpl()
     try {
       await withDeadline("control plane never answered", heartbeatTimeoutMs, attempt.signal, (signal) =>
-        args.apiClient.heartbeat(args.identity.machineToken, { localUrl: args.localUrl }, { signal }))
+        args.apiClient.heartbeat(args.identity.machineToken, { localUrl: args.localUrl, peerApi: PEER_API_VERSION }, { signal }))
     } catch (error) {
       attempt.signal.throwIfAborted()
       warn(`cloud: heartbeat failed after ${formatDuration(nowImpl() - startedAt)}: ${errorMessage(error)} (last ok ${lastOkAge()})`)

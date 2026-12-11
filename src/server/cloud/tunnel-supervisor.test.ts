@@ -163,7 +163,7 @@ describe("tunnel supervisor (named tunnel)", () => {
     })
 
     await waitFor(() => api.heartbeats.length === 1)
-    expect(api.heartbeats[0]).toEqual({ localUrl: "http://localhost:3210" })
+    expect(api.heartbeats[0]).toEqual({ localUrl: "http://localhost:3210", peerApi: 1 })
     expect(connectors.tokens).toEqual(["connector-token"])
     expect(upEvents).toEqual(["started"])
 

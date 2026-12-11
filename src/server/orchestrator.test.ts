@@ -847,7 +847,7 @@ describe("reading and updating", () => {
   test("get_context names the chat, its project and the providers", async () => {
     const { orchestrator, project, userChat } = await setup()
     const root = await userChat()
-    const context = orchestrator.getContext(root)
+    const context = await orchestrator.getContext(root)
     expect(context.chat).toMatchObject({ chatId: root, projectId: project.id, projectPath: project.localPath })
     expect(context.projects.map((entry) => entry.projectId)).toEqual([project.id])
     expect(context.providers.map((entry) => entry.provider)).toContain("codex")
@@ -2232,7 +2232,7 @@ describe("delegators", () => {
     const { orchestrator, userChat } = context
     const root = await delegatorChat(context)
     const other = await userChat("something else")
-    expect(orchestrator.getContext(root).chat).toMatchObject({ delegator: true })
+    expect((await orchestrator.getContext(root)).chat).toMatchObject({ delegator: true })
     expect(orchestrator.readChat({ chatId: root }).chat).toMatchObject({ delegator: true })
     const listed = orchestrator.listChats({}).chats
     expect(listed.find((chat) => chat.chatId === root)).toMatchObject({ delegator: true })

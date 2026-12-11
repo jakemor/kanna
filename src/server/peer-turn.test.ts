@@ -1,0 +1,355 @@
+import { describe, expect, test } from "bun:test"
+import type { ChatRemote } from "./events"
+import type { HarnessEvent, HarnessTurn } from "./harness-types"
+import { PeerCallError } from "./peer-client"
+import { formatPeerSessionToken, parsePeerSessionToken, startPeerTurn, type PeerTurnArgs } from "./peer-turn"
+
+/**
+ * The peer turn against a worker that is a script: each `read_chat` answers
+ * with the next page, and the last page repeats. Sleeps are a millisecond, so
+ * what is under test is the order of calls, not the clock.
+ */
+
+const REMOTE: ChatRemote = { machine: "studio", projectId: "p-worker", delegator: false }
+
+interface Call {
+  machine: string
+  tool: string
+  input: Record<string, unknown>
+}
+
+type Page = Record<string, unknown>
+
+function page(status: string, entries: Array<Record<string, unknown>> = [], next?: Record<string, unknown>): Page {
+  return { chat: { status }, entries, ...(next ? { next } : {}) }
+}
+
+function reply(index: number, text: string) {
+  return { index, kind: "assistant_text", text }
+}
+
+function worker(pages: Page[], overrides: Partial<Record<string, (input: Record<string, unknown>) => unknown>> = {}) {
+  const calls: Call[] = []
+  const sleeps: number[] = []
+  let read = 0
+  const callPeer: PeerTurnArgs["callPeer"] = async (machine, tool, input) => {
+    const body = input as Record<string, unknown>
+    calls.push({ machine, tool, input: body })
+    const override = overrides[tool]
+    if (override) return override(body)
+    if (tool === "create_chat") return { chatId: "w1", appUrl: "https://studio.kanna.sh/chat/w1" }
+    if (tool === "read_chat") {
+      const answer = pages[Math.min(read, pages.length - 1)]
+      read += 1
+      return answer
+    }
+    return {}
+  }
+  const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    sleeps.push(ms)
+    if (signal.aborted) return reject(signal.reason)
+    const timer = setTimeout(resolve, 1)
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }, { once: true })
+  })
+  const of = (tool: string) => calls.filter((call) => call.tool === tool)
+  return { calls, sleeps, callPeer, sleep, of }
+}
+
+function start(fake: ReturnType<typeof worker>, args: Partial<PeerTurnArgs> = {}) {
+  return startPeerTurn({
+    provider: "claude",
+    remote: REMOTE,
+    title: "Fix the build",
+    content: "Fix the build on studio",
+    sessionToken: null,
+    callPeer: fake.callPeer,
+    sleep: fake.sleep,
+    pollMs: 10,
+    ...args,
+  })
+}
+
+async function collect(turn: HarnessTurn) {
+  const events: HarnessEvent[] = []
+  for await (const event of turn.stream) events.push(event)
+  return events
+}
+
+function texts(events: HarnessEvent[]) {
+  return events.flatMap((event) => event.entry?.kind === "assistant_text" ? [event.entry.text] : [])
+}
+
+function tokens(events: HarnessEvent[]) {
+  return events.flatMap((event) => event.type === "session_token" ? [event.sessionToken] : [])
+}
+
+function result(events: HarnessEvent[]) {
+  const last = events[events.length - 1]?.entry
+  return last?.kind === "result" ? last : null
+}
+
+describe("peer session token", () => {
+  test("round-trips a chat id and a cursor, -1 included", () => {
+    expect(parsePeerSessionToken(formatPeerSessionToken("w1", -1))).toEqual({ chatId: "w1", cursor: -1 })
+    expect(parsePeerSessionToken(formatPeerSessionToken("0f3a-b2", 41))).toEqual({ chatId: "0f3a-b2", cursor: 41 })
+    expect(parsePeerSessionToken(null)).toBeNull()
+    expect(parsePeerSessionToken("a-claude-session-id")).toBeNull()
+  })
+})
+
+describe("startPeerTurn", () => {
+  test("first turn: creates the chat, names the machine, mirrors replies from the first entry", async () => {
+    const fake = worker([
+      page("running", [reply(2, "Looking at the build.")]),
+      page("completed", [reply(5, "Fixed.")]),
+      page("completed"),
+    ])
+    const events = await collect(start(fake, {
+      remote: { ...REMOTE, delegator: true, provider: "codex", model: "gpt-worker-only", effort: "high", planMode: true },
+    }))
+
+    expect(fake.of("create_chat")).toEqual([{
+      machine: "studio",
+      tool: "create_chat",
+      input: {
+        message: "Fix the build on studio",
+        title: "Fix the build",
+        projectId: "p-worker",
+        delegator: true,
+        provider: "codex",
+        model: "gpt-worker-only",
+        effort: "high",
+        planMode: true,
+      },
+    }])
+    expect(fake.of("send_message")).toEqual([])
+    // The cursor starts at -1: `after` is exclusive, and the first entry is 0.
+    expect(fake.of("read_chat")[0]!.input).toEqual({ chatId: "w1", after: -1, kinds: ["assistant_text", "result", "interrupted"] })
+    expect(fake.of("read_chat")[1]!.input).toMatchObject({ after: 2 })
+    expect(fake.of("read_chat")[2]!.input).toMatchObject({ after: 5 })
+
+    expect(tokens(events)).toEqual(["w1:-1", "w1:2", "w1:5"])
+    expect(texts(events)).toEqual([
+      "Running on studio: https://studio.kanna.sh/chat/w1",
+      "Looking at the build.",
+      "Fixed.",
+    ])
+    expect(result(events)).toMatchObject({ subtype: "success", isError: false })
+  })
+
+  test("a run option nobody set is left for the worker to choose", async () => {
+    const fake = worker([page("completed")])
+    await collect(start(fake))
+    expect(Object.keys(fake.of("create_chat")[0]!.input).sort()).toEqual(["delegator", "message", "projectId", "title"])
+  })
+
+  test("one settled poll does not end the turn: a queued turn can start behind it", async () => {
+    const fake = worker([
+      page("running", [reply(1, "one")]),
+      page("completed"),
+      page("running", [reply(4, "two")]),
+      page("completed"),
+      page("completed"),
+    ])
+    const events = await collect(start(fake))
+    expect(fake.of("read_chat")).toHaveLength(5)
+    expect(texts(events).slice(1)).toEqual(["one", "two"])
+    expect(result(events)).toMatchObject({ subtype: "success" })
+  })
+
+  test("needs_input and the two waiting states keep the turn open", async () => {
+    const fake = worker([
+      page("needs_input"),
+      page("waiting_on_subagent"),
+      page("waiting_on_subchats"),
+      page("idle"),
+      page("idle"),
+    ])
+    const events = await collect(start(fake))
+    expect(fake.of("read_chat")).toHaveLength(5)
+    expect(result(events)).toMatchObject({ subtype: "success" })
+  })
+
+  test("follow-up: messages the same chat with its title, queued, and reads on from the cursor", async () => {
+    const fake = worker([page("running", [reply(9, "More.")]), page("completed"), page("completed")])
+    const events = await collect(start(fake, { sessionToken: "w1:7", content: "And the tests?", remote: { ...REMOTE, model: "gpt-worker-only" } }))
+    expect(fake.of("create_chat")).toEqual([])
+    expect(fake.of("send_message").map((call) => call.input)).toEqual([
+      { chatId: "w1", message: "And the tests?", title: "Fix the build", delivery: "queue", model: "gpt-worker-only" },
+    ])
+    expect(fake.of("read_chat")[0]!.input).toMatchObject({ chatId: "w1", after: 7 })
+    // No line naming the machine again: that is the first turn's.
+    expect(texts(events)).toEqual(["More."])
+    expect(tokens(events)).toEqual(["w1:9"])
+  })
+
+  test("steer: the message is delivered as a steer", async () => {
+    const fake = worker([page("completed")])
+    await collect(start(fake, { sessionToken: "w1:7", steered: true }))
+    expect(fake.of("send_message")[0]!.input).toMatchObject({ delivery: "steer" })
+  })
+
+  test("resumed after a restart: polls from the cursor and sends nothing", async () => {
+    const fake = worker([page("running", [reply(12, "Still going.")]), page("completed"), page("completed")])
+    const events = await collect(start(fake, { sessionToken: "w1:10", resumed: true }))
+    expect(fake.calls.map((call) => call.tool)).toEqual(["read_chat", "read_chat", "read_chat"])
+    expect(fake.of("read_chat")[0]!.input).toMatchObject({ after: 10 })
+    expect(texts(events)).toEqual(["Still going."])
+    expect(result(events)).toMatchObject({ subtype: "success" })
+  })
+
+  test("a failed worker turn ends this one with the worker's error, not a blank one", async () => {
+    const fake = worker([
+      page("failed", [{ index: 3, kind: "result", text: "codex: model not available", error: true }]),
+      page("failed"),
+    ])
+    const events = await collect(start(fake))
+    expect(result(events)).toMatchObject({ subtype: "error", isError: true, result: "codex: model not available" })
+    // The error entry was read, so the cursor is past it.
+    expect(tokens(events)).toContain("w1:3")
+  })
+
+  test("a chat stopped on the worker ends this turn as an error that says so", async () => {
+    const fake = worker([
+      page("cancelled", [{ index: 3, kind: "interrupted", text: "Turn stopped." }]),
+      page("cancelled"),
+    ])
+    const events = await collect(start(fake))
+    expect(result(events)).toMatchObject({ isError: true, result: "The chat was stopped on studio." })
+  })
+
+  test("an entry cut across pages is mirrored once, whole, and the cursor waits for all of it", async () => {
+    const kinds = ["assistant_text", "result", "interrupted"]
+    const fake = worker([
+      page("running", [{ index: 4, kind: "assistant_text", text: "aaa", truncated: true, textOffset: 0, totalChars: 8 }], { after: 3, textOffset: 3, kinds }),
+      page("running", [{ index: 4, kind: "assistant_text", text: "bbb", truncated: true, textOffset: 3, totalChars: 8 }], { after: 3, textOffset: 6, kinds }),
+      page("completed", [
+        { index: 4, kind: "assistant_text", text: "cc", truncated: true, textOffset: 6, totalChars: 8 },
+        reply(6, "after"),
+      ]),
+      page("completed"),
+    ])
+    const events = await collect(start(fake, { sessionToken: "w1:3", resumed: true }))
+    expect(texts(events)).toEqual(["aaabbbcc", "after"])
+    // Never a token for index 4 before its last piece.
+    expect(tokens(events)).toEqual(["w1:4", "w1:6"])
+    const firstToken = events.findIndex((event) => event.type === "session_token")
+    const whole = events.findIndex((event) => event.entry?.kind === "assistant_text")
+    expect(whole).toBeLessThan(firstToken)
+    // The pieces were asked for with the arguments `next` gave.
+    expect(fake.of("read_chat").slice(0, 3).map((call) => call.input)).toEqual([
+      { chatId: "w1", after: 3, kinds },
+      { chatId: "w1", after: 3, textOffset: 3, kinds },
+      { chatId: "w1", after: 3, textOffset: 6, kinds },
+    ])
+  })
+
+  test("a failure that can pass is retried with a growing wait, and the turn goes on", async () => {
+    let failures = 3
+    const fake = worker([page("completed", [reply(1, "Done.")]), page("completed")])
+    const callPeer: PeerTurnArgs["callPeer"] = async (machine, tool, input, options) => {
+      if (tool === "read_chat" && failures > 0) {
+        failures -= 1
+        throw new PeerCallError("studio answered 503", { final: false, status: 503 })
+      }
+      return fake.callPeer(machine, tool, input, options)
+    }
+    const events = await collect(start(fake, { callPeer }))
+    expect(fake.sleeps.slice(0, 3)).toEqual([10, 20, 40])
+    expect(texts(events)).toContain("Done.")
+    expect(result(events)).toMatchObject({ subtype: "success" })
+  })
+
+  test("the wait between retries stops growing at a minute", async () => {
+    let failures = 6
+    const fake = worker([page("completed"), page("completed")])
+    const callPeer: PeerTurnArgs["callPeer"] = async (machine, tool, input, options) => {
+      if (tool === "create_chat" && failures > 0) {
+        failures -= 1
+        throw new PeerCallError("offline", { final: false })
+      }
+      return fake.callPeer(machine, tool, input, options)
+    }
+    await collect(start(fake, { callPeer, pollMs: 20_000 }))
+    expect(fake.sleeps.slice(0, 6)).toEqual([20_000, 40_000, 60_000, 60_000, 60_000, 60_000])
+  })
+
+  test("a final failure ends the turn with its reason", async () => {
+    const fake = worker([], {
+      create_chat: () => {
+        throw new PeerCallError("Only this account's main machine can delegate. Change it at kanna.sh/fleet.", { final: true, status: 403 })
+      },
+    })
+    const events = await collect(start(fake))
+    expect(fake.calls).toHaveLength(1)
+    expect(fake.sleeps).toEqual([])
+    expect(result(events)).toMatchObject({
+      subtype: "error",
+      isError: true,
+      result: "Only this account's main machine can delegate. Change it at kanna.sh/fleet.",
+    })
+  })
+
+  test("the worker's chat going away mid-poll is final", async () => {
+    let reads = 0
+    const fake = worker([], {
+      read_chat: () => {
+        reads += 1
+        if (reads === 1) return page("running", [reply(0, "Started.")])
+        throw new PeerCallError("studio is not a machine this one can delegate to, or the chat there is gone.", { final: true, status: 404 })
+      },
+    })
+    const events = await collect(start(fake))
+    expect(texts(events)).toContain("Started.")
+    expect(result(events)).toMatchObject({ isError: true })
+    expect(result(events)!.result).toContain("the chat there is gone")
+  })
+
+  test("interrupt (a stop) cancels the worker's chat", async () => {
+    const fake = worker([page("running")])
+    const turn = start(fake, { sessionToken: "w1:2", resumed: true })
+    const done = collect(turn)
+    await turn.interrupt()
+    const events = await done
+    expect(fake.of("cancel_chat").map((call) => call.input)).toEqual([{ chatId: "w1" }])
+    // The coordinator has already written how the turn ended.
+    expect(result(events)).toBeNull()
+  })
+
+  test("interrupt while the chat is still being made waits for its id, then cancels it", async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const fake = worker([page("running")], {
+      create_chat: async () => {
+        await held
+        return { chatId: "w9" }
+      },
+    })
+    const turn = start(fake)
+    const done = collect(turn)
+    const interrupted = turn.interrupt()
+    await Bun.sleep(5)
+    expect(fake.of("cancel_chat")).toEqual([])
+    release()
+    await interrupted
+    await done
+    expect(fake.of("cancel_chat").map((call) => call.input)).toEqual([{ chatId: "w9" }])
+  })
+
+  test("close (a steer, a shutdown) only stops reading: the worker's chat is left running", async () => {
+    const fake = worker([page("running")])
+    const turn = start(fake, { sessionToken: "w1:2", resumed: true })
+    const done = collect(turn)
+    await Bun.sleep(5)
+    turn.close()
+    const events = await done
+    const readsAtClose = fake.of("read_chat").length
+    await Bun.sleep(20)
+    expect(fake.of("cancel_chat")).toEqual([])
+    expect(fake.of("read_chat")).toHaveLength(readsAtClose)
+    expect(result(events)).toBeNull()
+  })
+})

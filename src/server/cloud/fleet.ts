@@ -9,6 +9,7 @@
  */
 
 import type { CloudFleetResponse, CloudLocalFleetResponse } from "../../shared/cloud-api"
+import { CONTROL_PLANE_REQUEST_TIMEOUT_MS } from "./api-client"
 import type { CloudIdentity } from "./identity"
 
 /** The picker and the Mac app each poll; kanna.sh sees one call per window. */
@@ -16,6 +17,11 @@ const FLEET_CACHE_MS = 15_000
 
 export interface FleetCache {
   get(identity: CloudIdentity | null): Promise<CloudLocalFleetResponse>
+  /**
+   * Drops the cached list, so the next `get` asks kanna.sh. For when a call
+   * there shows the list is stale: the main machine changed (peer-client.ts).
+   */
+  invalidate(): void
 }
 
 export function createFleetCache(deps: { fetchImpl?: typeof fetch; now?: () => number } = {}): FleetCache {
@@ -31,6 +37,9 @@ export function createFleetCache(deps: { fetchImpl?: typeof fetch; now?: () => n
     try {
       const response = await fetchImpl(`${identity.controlUrl}/fleet`, {
         headers: { Authorization: `Bearer ${identity.machineToken}`, Accept: "application/json" },
+        // Bun's fetch has no deadline of its own, and `get_context` waits on
+        // this list now, so a kanna.sh that never answers must not hold it.
+        signal: AbortSignal.timeout(CONTROL_PLANE_REQUEST_TIMEOUT_MS),
       })
       if (!response.ok) return fallback
       const payload = await response.json() as CloudFleetResponse
@@ -54,6 +63,9 @@ export function createFleetCache(deps: { fetchImpl?: typeof fetch; now?: () => n
         inflight = null
       })
       return inflight
+    },
+    invalidate() {
+      cached = null
     },
   }
 }

@@ -1,0 +1,436 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { CLOUD_PEER_TOOLS_PATH, PEER_API_VERSION, PEER_CALLER_HEADER, PROXY_AUTH_HEADER } from "../shared/cloud-api"
+import { fakeControlPlane, startMachine, until, type TestMachine } from "./__fixtures__/peer-machines"
+import type { CloudRequestClass } from "./cloud/guard"
+import { EventStore } from "./event-store"
+import { createPeerHandler, peerLinkChatId, peerNotFound } from "./peer-handler"
+
+/**
+ * The worker's handler, called the way `server.ts` calls it: a request, its
+ * URL and the class the cloud guard gave it. Behind it are the real store,
+ * orchestrator and coordinator, with a provider whose turns end by hand.
+ */
+
+const CALLER = "main-mac"
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup()
+})
+
+async function worker() {
+  const machine = await startMachine(fakeControlPlane(), "studio")
+  cleanups.push(machine.cleanup)
+  return machine
+}
+
+interface CallOptions {
+  requestClass?: CloudRequestClass
+  caller?: string | null
+  method?: string
+  headers?: Record<string, string>
+  path?: string
+  rawBody?: BodyInit
+}
+
+function call(machine: Pick<TestMachine, "handle" | "identity">, tool: string, body: unknown = {}, options: CallOptions = {}) {
+  const url = new URL(`https://${machine.identity.tunnelHost}${options.path ?? `${CLOUD_PEER_TOOLS_PATH}/${tool}`}`)
+  const method = options.method ?? "POST"
+  const caller = options.caller === undefined ? CALLER : options.caller
+  return machine.handle(new Request(url, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      [PROXY_AUTH_HEADER]: machine.identity.proxySecret,
+      ...(caller !== null ? { [PEER_CALLER_HEADER]: caller } : {}),
+      ...options.headers,
+    },
+    ...(method === "GET" ? {} : { body: options.rawBody ?? JSON.stringify(body) }),
+  }), url, options.requestClass ?? "proxied")
+}
+
+async function ok<T = Record<string, unknown>>(response: Response | Promise<Response>) {
+  const resolved = await response
+  const text = await resolved.text()
+  if (resolved.status !== 200) throw new Error(`expected 200, got ${resolved.status}: ${text}`)
+  return JSON.parse(text) as T
+}
+
+/** Every miss must be this and nothing more: the status and body of a path that is not served. */
+async function expectNotFound(response: Response | Promise<Response>) {
+  const resolved = await response
+  const expected = peerNotFound()
+  expect(resolved.status).toBe(expected.status)
+  expect(await resolved.text()).toBe(await expected.text())
+  expect(resolved.headers.get("content-type")).toBe(expected.headers.get("content-type"))
+}
+
+function createInput(machine: TestMachine, extra: Record<string, unknown> = {}) {
+  return { message: "fix the build", title: "Fix the build", delegator: false, projectId: machine.project.id, provider: "codex", ...extra }
+}
+
+describe("refusals", () => {
+  test("a request that did not come through kanna.sh's proxy is not found, whatever its class", async () => {
+    const machine = await worker()
+    await expectNotFound(call(machine, "get_context", {}, { requestClass: "local" }))
+    await expectNotFound(call(machine, "get_context", {}, { requestClass: "untrusted" }))
+    await expectNotFound(call(machine, "create_chat", createInput(machine), { requestClass: "local" }))
+    expect(machine.store.state.chatsById.size).toBe(0)
+  })
+
+  test("a proxied request with no caller header, or one that is not a subdomain, is not found", async () => {
+    const machine = await worker()
+    // What the browser proxy forwards: the proxy secret, and never the caller header.
+    await expectNotFound(call(machine, "get_context", {}, { caller: null }))
+    await expectNotFound(call(machine, "get_context", {}, { caller: "" }))
+    await expectNotFound(call(machine, "get_context", {}, { caller: "not a subdomain" }))
+    await expectNotFound(call(machine, "get_context", {}, { caller: "../etc" }))
+    await expectNotFound(call(machine, "get_context", {}, { caller: "-leading" }))
+  })
+
+  test("a request with an Origin is a page's, and is not found", async () => {
+    const machine = await worker()
+    await expectNotFound(call(machine, "get_context", {}, { headers: { origin: machine.identity.appOrigin } }))
+  })
+
+  test("a tool outside the five, another method, or another path under the prefix is not found", async () => {
+    const machine = await worker()
+    for (const tool of ["list_chats", "fork_chat", "update_chat", "set_schedule", "request_secrets", "GET_CONTEXT", "get_context/extra", ""]) {
+      await expectNotFound(call(machine, tool))
+    }
+    await expectNotFound(call(machine, "get_context", {}, { method: "GET" }))
+    await expectNotFound(call(machine, "get_context", {}, { method: "PUT" }))
+    await expectNotFound(call(machine, "", {}, { path: "/api/peer/" }))
+    await expectNotFound(call(machine, "", {}, { path: "/api/peer/other" }))
+    await expectNotFound(call(machine, "", {}, { path: "/api/peer/tools" }))
+  })
+
+  test("a body over 1 MB is not found, counted as it arrives and not by its Content-Length", async () => {
+    const machine = await worker()
+    const big = JSON.stringify(createInput(machine, { message: "x".repeat(1024 * 1024) }))
+    await expectNotFound(call(machine, "create_chat", {}, { rawBody: big }))
+    await expectNotFound(call(machine, "create_chat", {}, { rawBody: big, headers: { "content-length": "10" } }))
+    expect(machine.store.state.chatsById.size).toBe(0)
+    // Just under the cap goes through.
+    const fits = createInput(machine, { message: "x".repeat(1024 * 1024 - 1024) })
+    expect((await call(machine, "create_chat", fits)).status).toBe(200)
+  })
+
+  test("a body that is not a JSON object is not found", async () => {
+    const machine = await worker()
+    await expectNotFound(call(machine, "get_context", {}, { rawBody: "{not json" }))
+    await expectNotFound(call(machine, "get_context", {}, { rawBody: "[]" }))
+    await expectNotFound(call(machine, "get_context", {}, { rawBody: "\"text\"" }))
+  })
+
+  test("a machine that is not paired serves nothing", async () => {
+    const machine = await worker()
+    const handle = createPeerHandler({
+      store: machine.store,
+      orchestrator: machine.orchestrator,
+      commands: machine.commands,
+      identity: () => null,
+      machineName: "unpaired",
+      push: () => {},
+    })
+    await expectNotFound(call({ handle, identity: machine.identity }, "get_context"))
+  })
+})
+
+describe("get_context", () => {
+  test("says what can be started here, with no chat in it", async () => {
+    const machine = await worker()
+    const context = await ok(call(machine, "get_context"))
+    expect(context).toMatchObject({
+      machineName: "studio (name)",
+      appOrigin: "https://studio.kanna.sh",
+      peerApi: PEER_API_VERSION,
+      projects: [{ projectId: machine.project.id, path: machine.project.localPath }],
+      limits: { maxDepth: 3, maxLiveChats: 8 },
+    })
+    expect((context.providers as Array<{ provider: string }>).map((entry) => entry.provider)).toContain("codex")
+    expect(context).not.toHaveProperty("chat")
+    expect(context).not.toHaveProperty("machines")
+    // It makes no link chat: asking is not starting anything.
+    expect(machine.store.state.chatsById.size).toBe(0)
+  })
+})
+
+describe("create_chat", () => {
+  test("makes a listed chat started by the link chat, and answers with where to open it", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string; appUrl: string; status: string; title: string }>(call(machine, "create_chat", createInput(machine)))
+    expect(created).toMatchObject({ title: "Fix the build", status: "running", appUrl: `https://studio.kanna.sh/chat/${created.chatId}` })
+
+    const linkId = peerLinkChatId(CALLER, 0)
+    expect(linkId).toMatch(UUID)
+    expect(machine.store.getChat(linkId)).toMatchObject({ title: `Peer: ${CALLER}`, projectId: machine.project.id })
+    expect(machine.store.getChat(linkId)?.delegator).toBeUndefined()
+    expect(machine.store.getChat(linkId)?.hidden).toBeUndefined()
+
+    const chat = machine.store.getChat(created.chatId)!
+    expect(chat).toMatchObject({ createdByChatId: linkId, title: "Fix the build" })
+    // Not a sub-chat, so it is in the sidebar and owes nobody a report.
+    expect(chat.parentChatId).toBeUndefined()
+    expect(chat.hidden).toBeUndefined()
+    expect(chat.reportOwed).toBeFalsy()
+    await until(() => machine.codex.hasOpenTurn(created.chatId), "the delegated turn")
+    expect(machine.codex.turn(created.chatId).content).toContain("fix the build")
+  })
+
+  test("the fields that would make the chat the caller's own, or send it on, are dropped", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, {
+      subchat: true,
+      showInSidebar: false,
+      adopt: true,
+      machine: "a-third-machine",
+    })))
+    const chat = machine.store.getChat(created.chatId)!
+    expect(chat.parentChatId).toBeUndefined()
+    expect(chat.hidden).toBeUndefined()
+    expect(chat.remote).toBeUndefined()
+  })
+
+  test("needs a project on this machine, and says so as an error that will not pass on a retry", async () => {
+    const machine = await worker()
+    const missing = await call(machine, "create_chat", createInput(machine, { projectId: undefined }))
+    expect(missing.status).toBe(400)
+    expect((await missing.json() as { error: string }).error).toContain("needs projectId")
+    const unknown = await call(machine, "create_chat", createInput(machine, { projectId: "not-a-project" }))
+    expect(unknown.status).toBe(400)
+    expect((await unknown.json() as { error: string }).error).toContain("Project not-a-project not found on studio")
+    // Refused before the link chat was made.
+    expect(machine.store.state.chatsById.size).toBe(0)
+  })
+
+  test("a tool error comes back as a 400 with its message, not as a 200", async () => {
+    const machine = await worker()
+    const badModel = await call(machine, "create_chat", createInput(machine, { model: "a-model-only-main-has" }))
+    expect(badModel.status).toBe(400)
+    expect((await badModel.json() as { error: string }).error).toContain('has no model "a-model-only-main-has"')
+    const noTitle = await call(machine, "create_chat", createInput(machine, { title: undefined }))
+    expect(noTitle.status).toBe(400)
+    expect((await noTitle.json() as { error: string }).error).toContain("create_chat needs a title")
+  })
+
+  test("two first calls at once make one link chat, and both chats", async () => {
+    const machine = await worker()
+    const [first, second] = await Promise.all([
+      call(machine, "create_chat", createInput(machine, { title: "One" })),
+      call(machine, "create_chat", createInput(machine, { title: "Two" })),
+    ])
+    const one = await ok<{ chatId: string }>(first)
+    const two = await ok<{ chatId: string }>(second)
+    const linkId = peerLinkChatId(CALLER, 0)
+    expect(machine.store.getChat(one.chatId)?.createdByChatId).toBe(linkId)
+    expect(machine.store.getChat(two.chatId)?.createdByChatId).toBe(linkId)
+    const links = [...machine.store.state.chatsById.values()].filter((chat) => chat.title.startsWith("Peer: "))
+    expect(links.map((chat) => chat.id)).toEqual([linkId])
+  })
+
+  test("the link chat's transcript is the audit log: a row per write, none for a read", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const linkId = peerLinkChatId(CALLER, 0)
+    const rows = () => machine.entries(linkId)
+    expect(rows().map((entry) => entry.kind)).toEqual(["tool_call", "tool_result"])
+    expect(rows()[0]).toMatchObject({ kind: "tool_call", tool: { toolName: "create_chat", rawInput: { message: "fix the build", subchat: false } } })
+
+    await ok(call(machine, "read_chat", { chatId: created.chatId }))
+    expect(rows()).toHaveLength(2)
+
+    await ok(call(machine, "send_message", { chatId: created.chatId, message: "and the tests", title: "Fix the build", delivery: "queue" }))
+    await ok(call(machine, "cancel_chat", { chatId: created.chatId }))
+    expect(rows().flatMap((entry) => entry.kind === "tool_call" ? [entry.tool.toolName] : [])).toEqual(["create_chat", "send_message", "cancel_chat"])
+  })
+
+  test("the live-chat budget counts every chat one caller has running", async () => {
+    const machine = await worker()
+    for (let index = 0; index < 8; index += 1) {
+      await ok(call(machine, "create_chat", createInput(machine, { title: `Chat ${index}` })))
+    }
+    const ninth = await call(machine, "create_chat", createInput(machine, { title: "One too many" }))
+    expect(ninth.status).toBe(400)
+    expect((await ninth.json() as { error: string }).error).toContain("which is the limit")
+    // Another caller has a budget of its own.
+    await ok(call(machine, "create_chat", createInput(machine), { caller: "other-main" }))
+  })
+})
+
+describe("a delegated chat's turn is an agent's", () => {
+  const SECRETS = { title: "Stripe key", fields: [{ key: "STRIPE_KEY" }] }
+
+  test("its prompt carries the link chat as its source, so it is refused every prompt for the user", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const linkId = peerLinkChatId(CALLER, 0)
+    expect(machine.prompts(created.chatId)[0]).toMatchObject({ content: "fix the build", source: { kind: "agent", chatId: linkId } })
+    // The model is told who is asking, and not to stop for the user.
+    expect(machine.codex.turn(created.chatId).content).toContain(`"Peer: ${CALLER}"`)
+    expect(machine.codex.turn(created.chatId).content).toContain("not typed by the user")
+
+    await until(() => machine.codex.tools.has(created.chatId), "the chat's tools")
+    const refused = await machine.codex.tools.get(created.chatId)!.execute("request_secrets", SECRETS)
+    expect(refused.isError).toBe(true)
+    expect(refused.content[0]!.text).toStartWith("Another chat sent you this work, and nobody is watching this chat")
+    expect(machine.agent.getChatStatuses().get(created.chatId)).not.toBe("waiting_for_user")
+  })
+
+  test("a follow-up from the caller is refused prompts too", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    machine.codex.finish(created.chatId, "Done.")
+    await until(() => machine.orchestrator.readChat({ chatId: created.chatId }).chat.status === "completed", "the first turn's end")
+    machine.codex.tools.delete(created.chatId)
+
+    await ok(call(machine, "send_message", { chatId: created.chatId, message: "deploy it", title: "Fix the build", delivery: "queue" }))
+    await until(() => machine.codex.turnsFor(created.chatId).length === 2, "the follow-up's turn")
+    expect(machine.prompts(created.chatId)[1]).toMatchObject({ content: "deploy it", source: { kind: "agent", chatId: peerLinkChatId(CALLER, 0) } })
+    await until(() => machine.codex.tools.has(created.chatId), "the chat's tools")
+    const refused = await machine.codex.tools.get(created.chatId)!.execute("request_secrets", SECRETS)
+    expect(refused.isError).toBe(true)
+    expect(refused.content[0]!.text).toStartWith("Another chat sent you this work")
+  })
+
+  test("the user of this machine typing into it is asked as usual", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    machine.codex.finish(created.chatId, "Need STRIPE_KEY.")
+    await until(() => machine.orchestrator.readChat({ chatId: created.chatId }).chat.status === "completed", "the first turn's end")
+    machine.codex.tools.delete(created.chatId)
+
+    await machine.agent.send({ type: "chat.send", chatId: created.chatId, provider: "codex", content: "I'll enter it" })
+    await until(() => machine.codex.tools.has(created.chatId), "the chat's tools")
+    const pending = machine.codex.tools.get(created.chatId)!.execute("request_secrets", SECRETS)
+    await until(() => machine.agent.getChatStatuses().get(created.chatId) === "waiting_for_user", "the form")
+    await machine.agent.cancel(created.chatId)
+    expect((await pending).content[0]!.text).not.toContain("Another chat sent you this work")
+  })
+})
+
+describe("scope", () => {
+  test("the caller reaches the chats it started, and reads their replies", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    machine.codex.finish(created.chatId, "Build fixed.")
+    await until(() => machine.orchestrator.readChat({ chatId: created.chatId }).chat.status === "completed", "the turn's end")
+
+    const read = await ok<{ chat: { status: string }; entries: Array<{ kind: string; text: string }> }>(
+      call(machine, "read_chat", { chatId: created.chatId, after: -1, kinds: ["assistant_text", "result", "interrupted"] }),
+    )
+    expect(read.chat.status).toBe("completed")
+    expect(read.entries).toMatchObject([{ kind: "assistant_text", text: "Build fixed." }])
+  })
+
+  test("a chat the caller did not start is not found: the user's own, and the link chat itself", async () => {
+    const machine = await worker()
+    const own = await machine.userChat("the user's own work")
+    await ok(call(machine, "create_chat", createInput(machine)))
+    for (const chatId of [own, peerLinkChatId(CALLER, 0), "no-such-chat"]) {
+      await expectNotFound(call(machine, "read_chat", { chatId }))
+      await expectNotFound(call(machine, "send_message", { chatId, message: "hello", title: "Hello", delivery: "queue" }))
+      await expectNotFound(call(machine, "cancel_chat", { chatId }))
+    }
+    await expectNotFound(call(machine, "read_chat", {}))
+    await expectNotFound(call(machine, "read_chat", { chatId: 7 }))
+    // Nothing reached the user's chat.
+    expect(machine.prompts(own)).toHaveLength(1)
+    expect(machine.codex.hasOpenTurn(own)).toBe(true)
+  })
+
+  test("a chat another caller started is not found", async () => {
+    const machine = await worker()
+    const theirs = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine), { caller: "other-main" }))
+    await ok(call(machine, "create_chat", createInput(machine)))
+    await expectNotFound(call(machine, "read_chat", { chatId: theirs.chatId }))
+    await expectNotFound(call(machine, "cancel_chat", { chatId: theirs.chatId }))
+    await ok(call(machine, "read_chat", { chatId: theirs.chatId }, { caller: "other-main" }))
+  })
+
+  test("a chat that a chat of the caller's started on its own is not the caller's to reach", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const grandchild = await machine.orchestrator.createChat(created.chatId, { message: "a part of it", title: "A part" })
+    await expectNotFound(call(machine, "read_chat", { chatId: grandchild.chatId }))
+    await expectNotFound(call(machine, "send_message", { chatId: grandchild.chatId, message: "hi", title: "A part", delivery: "queue" }))
+  })
+
+  test("send_message cannot adopt, and cancel_chat stops the chat", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    await ok(call(machine, "send_message", {
+      chatId: created.chatId, message: "also the docs", title: "Fix the build", delivery: "queue", adopt: true, showInSidebar: false,
+    }))
+    expect(machine.store.getChat(created.chatId)?.parentChatId).toBeUndefined()
+    expect(machine.store.getChat(created.chatId)?.hidden).toBeUndefined()
+    expect(machine.store.getQueuedMessages(created.chatId)).toHaveLength(1)
+
+    const stopped = await ok<{ status: string }>(call(machine, "cancel_chat", { chatId: created.chatId }))
+    expect(stopped.status).toBe("cancelled")
+    expect(machine.codex.hasOpenTurn(created.chatId)).toBe(false)
+  })
+
+  test("send_message to a chat with a bad model is a 400, not a 404", async () => {
+    const machine = await worker()
+    const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
+    const response = await call(machine, "send_message", { chatId: created.chatId, message: "again", title: "Fix the build", delivery: "queue", model: "nope" })
+    expect(response.status).toBe(400)
+  })
+})
+
+describe("the link chat", () => {
+  test("deleting it cuts the caller off, and the next create_chat starts a fresh one", async () => {
+    const machine = await worker()
+    const first = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { title: "Before" })))
+    const oldLink = peerLinkChatId(CALLER, 0)
+    await machine.commands.delete(oldLink)
+
+    // The chat it started lives on for this machine's user, out of the caller's reach.
+    expect(machine.store.getChat(first.chatId)).not.toBeNull()
+    await expectNotFound(call(machine, "read_chat", { chatId: first.chatId }))
+    await expectNotFound(call(machine, "cancel_chat", { chatId: first.chatId }))
+
+    const second = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { title: "After" })))
+    const newLink = peerLinkChatId(CALLER, 1)
+    expect(newLink).toMatch(UUID)
+    expect(newLink).not.toBe(oldLink)
+    expect(machine.store.getChat(newLink)).toMatchObject({ title: `Peer: ${CALLER}` })
+    expect(machine.store.getChat(second.chatId)?.createdByChatId).toBe(newLink)
+    await ok(call(machine, "read_chat", { chatId: second.chatId }))
+    await expectNotFound(call(machine, "read_chat", { chatId: first.chatId }))
+    // Only the new one's transcript got the row.
+    expect(machine.entries(newLink).map((entry) => entry.kind)).toEqual(["tool_call", "tool_result"])
+  })
+
+  test("a deleted link chat stays deleted after the store compacts and the server restarts", async () => {
+    const plane = fakeControlPlane()
+    const machine = await startMachine(plane, "studio")
+    cleanups.push(machine.cleanup)
+    const first = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { title: "Before" })))
+    await machine.commands.delete(peerLinkChatId(CALLER, 0))
+    await machine.store.compact()
+    await machine.stop()
+
+    // The snapshot holds no deleted chat, so the record is gone. Its transcript is not.
+    const reloaded = new EventStore(machine.dataDir)
+    await reloaded.initialize()
+    expect(reloaded.state.chatsById.has(peerLinkChatId(CALLER, 0))).toBe(false)
+    const rebooted = await startMachine(plane, "studio", { dataDir: machine.dataDir, projectDir: machine.projectDir })
+    cleanups.push(async () => rebooted.stop())
+
+    await expectNotFound(call(rebooted, "read_chat", { chatId: first.chatId }))
+    const second = await ok<{ chatId: string }>(call(rebooted, "create_chat", createInput(rebooted, { title: "After" })))
+    expect(rebooted.store.getChat(second.chatId)?.createdByChatId).toBe(peerLinkChatId(CALLER, 1))
+    expect(rebooted.store.state.chatsById.has(peerLinkChatId(CALLER, 0))).toBe(false)
+    await expectNotFound(call(rebooted, "read_chat", { chatId: first.chatId }))
+  })
+
+  test("each caller has its own, with an id that is a chat id the store accepts", () => {
+    const ids = [peerLinkChatId("main-mac", 0), peerLinkChatId("main-mac", 1), peerLinkChatId("other-main", 0)]
+    expect(new Set(ids).size).toBe(3)
+    for (const id of ids) expect(id).toMatch(UUID)
+    expect(peerLinkChatId("main-mac", 0)).toBe(peerLinkChatId("main-mac", 0))
+  })
+})

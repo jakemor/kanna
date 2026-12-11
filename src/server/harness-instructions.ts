@@ -29,6 +29,10 @@ export const KANNA_ORCHESTRATION_INSTRUCTIONS = [
   "- When the user stops this chat's turn while sub-chats it started are running, they choose whether those stop too. Adopted ones never do. Stop one yourself with `cancel_chat` when it is no longer needed.",
   "- A stopped chat holds its queue (`queuePaused`): nothing waiting in it starts until it is delivered with `update_queued_message` (action send_now), or another message is sent.",
   "- When a task needs credentials (API keys, tokens, passwords), ask with `request_secrets`. Never ask the user to paste one into the chat or to run the security command themselves. You never see the values: use them by name with `kanna secret exec KEY -- <command>`.",
+  // Only the account's main machine is given `machines`, so this costs the
+  // rest a line they never act on. A model id is per machine, which is why
+  // the worker's list is read first.
+  "- When `get_context` lists machines, the user's other machines, a chat can run on one: `create_chat` with `machine: <name>` and a `projectId` on that machine. Call `get_context` with the same `machine: <name>` first, for its projects and models.",
   // The parent's half of `buildPromptRefusal` (agent-to-agent.ts): a chat
   // another chat sent work to is refused every prompt, so its questions
   // arrive here in its report.

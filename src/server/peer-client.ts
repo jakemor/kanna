@@ -1,0 +1,148 @@
+/**
+ * The main machine's side of delegation: who this machine may hand work to,
+ * and the one call that reaches them.
+ *
+ * Each kanna.sh account has one main machine, and only it delegates. Every
+ * call goes through kanna.sh (`POST {controlUrl}/peer/<subdomain>/tools/<tool>`
+ * with this machine's token), which checks the caller is main and forwards to
+ * the worker with the worker's proxy secret. This machine never talks to a
+ * worker directly and holds no credential of one. The worker's half is
+ * `peer-handler.ts`; the turn that uses these calls is `peer-turn.ts`.
+ */
+
+import { CLOUD_PEER_NOT_MAIN, type CloudMachineSummary } from "../shared/cloud-api"
+import type { FleetCache } from "./cloud/fleet"
+import type { CloudIdentity } from "./cloud/identity"
+
+/**
+ * Longer than a control-plane call's deadline (`CONTROL_PLANE_REQUEST_TIMEOUT_MS`):
+ * a dev-box paused for idleness wakes on this request, and that takes a while.
+ */
+const PEER_REQUEST_TIMEOUT_MS = 60_000
+
+export const NOT_MAIN_ERROR = "Only this account's main machine can delegate. Change it at kanna.sh/fleet."
+
+/**
+ * A peer call that failed. `final` says a retry cannot help: kanna.sh or the
+ * worker refused it (a 4xx, mostly). Anything else (most 5xx, the network, a
+ * timeout) may pass, so the caller backs off and tries again.
+ */
+export class PeerCallError extends Error {
+  readonly final: boolean
+  readonly status?: number
+
+  constructor(message: string, options: { final: boolean; status?: number }) {
+    super(message)
+    this.name = "PeerCallError"
+    this.final = options.final
+    this.status = options.status
+  }
+}
+
+export interface PeerFleet {
+  /** This machine is the account's main one, so it may delegate. */
+  isMain: boolean
+  /** The other machines that serve the peer tools: where work can be sent. */
+  targets: CloudMachineSummary[]
+}
+
+export interface PeerClient {
+  fleet(): Promise<PeerFleet>
+  /** Runs one chat tool on another machine and returns its result. Throws `PeerCallError`. */
+  callPeer(subdomain: string, tool: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown>
+}
+
+export interface PeerClientDeps {
+  /** A getter, because pairing can attach an identity after boot without a restart. */
+  identity: () => CloudIdentity | null
+  fleet: FleetCache
+  fetchImpl?: typeof fetch
+  requestTimeoutMs?: number
+}
+
+async function readError(response: Response) {
+  try {
+    const payload = await response.json() as { error?: unknown; code?: unknown }
+    return {
+      message: typeof payload.error === "string" && payload.error ? payload.error : null,
+      code: typeof payload.code === "string" ? payload.code : null,
+    }
+  } catch {
+    return { message: null, code: null }
+  }
+}
+
+export function createPeerClient(deps: PeerClientDeps): PeerClient {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  const requestTimeoutMs = deps.requestTimeoutMs ?? PEER_REQUEST_TIMEOUT_MS
+
+  return {
+    async fleet() {
+      const identity = deps.identity()
+      if (!identity) return { isMain: false, targets: [] }
+      const { self, machines } = await deps.fleet.get(identity)
+      // kanna.sh says who is main; this machine keeps no copy to go stale.
+      // An older control plane sends no `main`, so nothing delegates.
+      const isMain = machines.some((machine) => machine.subdomain === self && machine.main === true)
+      return {
+        isMain,
+        targets: isMain
+          ? machines.filter((machine) => machine.subdomain !== self && (machine.peerApi ?? 0) >= 1)
+          : [],
+      }
+    },
+
+    async callPeer(subdomain, tool, input, options) {
+      const identity = deps.identity()
+      if (!identity) throw new PeerCallError("This machine is not paired with kanna.sh.", { final: true })
+      const timeout = AbortSignal.timeout(requestTimeoutMs)
+      const signal = options?.signal ? AbortSignal.any([timeout, options.signal]) : timeout
+      let response: Response
+      try {
+        response = await fetchImpl(
+          `${identity.controlUrl}/peer/${encodeURIComponent(subdomain)}/tools/${encodeURIComponent(tool)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${identity.machineToken}` },
+            body: JSON.stringify(input ?? {}),
+            // Never followed: the request carries this machine's token, and
+            // kanna.sh answers a call itself or forwards it, with no redirect.
+            redirect: "manual",
+            signal,
+          },
+        )
+      } catch (error) {
+        throw new PeerCallError(
+          timeout.aborted && !options?.signal?.aborted
+            ? `${subdomain} did not answer within ${requestTimeoutMs / 1000}s`
+            : `Could not reach ${subdomain}: ${error instanceof Error ? error.message : String(error)}`,
+          { final: false },
+        )
+      }
+      if (response.ok) {
+        try {
+          return await response.json()
+        } catch {
+          throw new PeerCallError(`${subdomain} sent an answer that is not JSON`, { final: false, status: response.status })
+        }
+      }
+      const { message, code } = await readError(response)
+      if (response.status === 403 && code === CLOUD_PEER_NOT_MAIN) {
+        // The cached list still names this machine main. Dropped, so the next
+        // `get_context` stops offering machines at once instead of in 15 s.
+        deps.fleet.invalidate()
+        throw new PeerCallError(NOT_MAIN_ERROR, { final: true, status: 403 })
+      }
+      // A 5xx may pass: the worker is offline, asleep or restarting (503),
+      // or something between is. Not a 502, which is how kanna.sh answers a
+      // worker that tried to redirect the call, and that will not change.
+      const final = response.status < 500 || response.status === 502
+      throw new PeerCallError(
+        message ?? (response.status === 404
+          ? `${subdomain} is not a machine this one can delegate to, or the chat there is gone.`
+          : `${subdomain} answered ${response.status}`),
+        { final, status: response.status },
+      )
+    },
+  }
+}

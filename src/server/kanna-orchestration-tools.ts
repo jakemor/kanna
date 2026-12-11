@@ -37,7 +37,9 @@ function orchestration(context: { orchestration?: ChatOrchestrator }) {
 
 type Run = { provider?: AgentProvider; model?: string; effort?: string; planMode?: boolean }
 
-const getContext = z.strictObject({})
+const getContext = z.strictObject({
+  machine: z.string().optional().describe("One of the names in machines. Returns that machine's projects, providers and models instead of this one's."),
+})
 
 const listChats = z.strictObject({
   projectId: z.string().optional().describe("Only chats in this project."),
@@ -86,7 +88,8 @@ const createChat = z.strictObject({
   subchat: z.boolean().optional().describe("Default true: its result is sent back to this chat when it finishes, and stopping this chat stops it. false makes an independent chat for the user."),
   showInSidebar: z.boolean().optional().describe(SHOW_IN_SIDEBAR_DESCRIPTION),
   delegator: z.boolean({ error: DELEGATOR_REQUIRED("create_chat") }).describe(DELEGATOR_DESCRIPTION),
-  projectId: z.string().optional().describe("Defaults to this chat's project."),
+  projectId: z.string().optional().describe("Defaults to this chat's project. With machine: required, a project on that machine."),
+  machine: z.string().optional().describe("Runs the chat on another of the user's machines: a name from get_context's machines, which only the account's main machine has. Needs projectId, and takes that machine's models. It is a sub-chat like any other, and reports here."),
   ...runOptions,
 })
 
@@ -178,11 +181,14 @@ const deleteSchedule = z.strictObject({
 export const ORCHESTRATION_TOOLS: readonly KannaToolDefinition[] = [
   {
     name: "get_context",
-    description: "Where you are in Kanna: this chat's id, project, provider and model; the other projects; the providers and models a chat can run on; the current time; and cli, the shell command that runs any Kanna tool (JSON out), for scripts.",
+    description: "Where you are in Kanna: this chat's id, project, provider and model; the other projects; the providers and models a chat can run on; the current time; and cli, the shell command that runs any Kanna tool (JSON out), for scripts. On the account's main machine it also lists machines, the user's other machines a chat can be started on.",
     schema: getContext,
-    async execute(_input, context) {
+    async execute(input, context) {
+      const { machine } = getContext.parse(input)
+      // Another machine's answer is its own, and `cli` is not a command there.
+      if (machine !== undefined) return reply(await orchestration(context).getMachineContext(machine))
       // Every tool is a command too (kanna-tool-cli.ts); this install's path to it.
-      return reply({ ...orchestration(context).getContext(context.chatId), cli: `${kannaCliCommand()} <tool>` })
+      return reply({ ...(await orchestration(context).getContext(context.chatId)), cli: `${kannaCliCommand()} <tool>` })
     },
   },
   {
@@ -206,8 +212,8 @@ export const ORCHESTRATION_TOOLS: readonly KannaToolDefinition[] = [
     description: "Start a new chat for new work, with a first message, on any provider and model, and a title naming that work (required). Returns at once. By default it is a sub-chat of this one: its reply arrives here as a message when its turn ends. If it is still waiting on work it handed off, the message says so and another follows when that work comes back.",
     schema: createChat,
     async execute(input, context) {
-      const { message, title, subchat, showInSidebar, delegator, projectId, ...run } = createChat.parse(input)
-      return reply(await orchestration(context).createChat(context.chatId, { message, title, subchat, showInSidebar, delegator, projectId, ...(run as Run) }))
+      const { message, title, subchat, showInSidebar, delegator, projectId, machine, ...run } = createChat.parse(input)
+      return reply(await orchestration(context).createChat(context.chatId, { message, title, subchat, showInSidebar, delegator, projectId, machine, ...(run as Run) }))
     },
   },
   {

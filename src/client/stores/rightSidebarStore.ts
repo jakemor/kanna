@@ -4,6 +4,7 @@ import type { AgentProvider } from "../../shared/types"
 import type { ViewerItem } from "./viewerStore"
 import { attachmentOpenAction } from "../components/viewer/attachmentOpenAction"
 import { SIDEBAR_MAX_WIDTH_PX } from "../lib/sidebarWidth"
+import { chatIdFromChatPath } from "../lib/chat-open"
 
 /**
  * The chat page's panes beside the chat, and the one record of how they're
@@ -11,7 +12,8 @@ import { SIDEBAR_MAX_WIDTH_PX } from "../lib/sidebarWidth"
  * actions, usage) is open or closed per chat or per project, as the
  * `paneVisibility.widgets` setting says; there are no panels to pick
  * between. The viewer's pane holds what's open per chat, so going to another
- * chat and back finds it as you left it, and so does a reload.
+ * chat and back finds it as you left it, and so does a reload, until
+ * something is opened in another chat's (`openChatViewer`).
  */
 export interface ProjectRightSidebarVisibilityState {
   /** The project's own state, which every chat follows when the setting is per project. */
@@ -64,6 +66,30 @@ export interface ChatViewerState {
    * the chat instead of shutting the pane on it.
    */
   returnTo?: { item: Extract<ViewerItem, { kind: "chat" | "delegated" }> }
+  /**
+   * When it was last on screen, set as it goes out of sight (another chat,
+   * the tab hidden, the page left) and cleared when it is back. Unset while
+   * it is showing, and on a viewer stored before this existed.
+   */
+  seenAt?: number
+}
+
+/**
+ * How long a panel out of sight is still there to come back to. "Most recent
+ * only" (`openChatViewer`) stops panels piling up across chats; this covers
+ * coming back to a chat later and finding a quick look still open. An hour
+ * survives a meeting or lunch, not until the next morning.
+ */
+export const VIEWER_RESTORE_WINDOW_MS = 60 * 60 * 1000
+
+/** Whether a viewer has been out of sight too long to come back. Unstamped is fresh. */
+export function isStaleChatViewer(viewer: ChatViewerState, now: number) {
+  return viewer.seenAt !== undefined && now - viewer.seenAt > VIEWER_RESTORE_WINDOW_MS
+}
+
+/** The viewers still within `VIEWER_RESTORE_WINDOW_MS` of being seen. */
+export function freshChatViewers(chatViewers: Record<string, ChatViewerState>, now: number) {
+  return Object.fromEntries(Object.entries(chatViewers).filter(([, viewer]) => !isStaleChatViewer(viewer, now)))
 }
 
 interface RightSidebarState {
@@ -93,6 +119,12 @@ interface RightSidebarState {
   clearProject: (projectId: string) => void
   /** Sets (or, with null, clears) what a chat has open in the viewer. */
   setChatViewer: (chatKey: string, viewer: ChatViewerState | null) => void
+  /**
+   * Something newly opened in a chat's viewer: it is the only chat with one.
+   * Panels left open in old chats kept having to be closed by hand, one chat
+   * at a time, so only the latest one survives.
+   */
+  openChatViewer: (chatKey: string, viewer: ChatViewerState) => void
   setViewerWidth: (widthPx: number) => void
 }
 
@@ -228,12 +260,29 @@ export function persistedChatViewers(chatViewers: Record<string, ChatViewerState
       item.attachment.url.startsWith("blob:") || attachmentOpenAction(item.attachment) !== "preview"
     ))) {
       // What it was opened over does come back: the chat preview under it.
-      if (viewer.returnTo) kept[chatKey] = { ...viewer.returnTo, expanded: viewer.expandedBefore ?? viewer.expanded }
+      if (viewer.returnTo) {
+        kept[chatKey] = {
+          ...viewer.returnTo,
+          expanded: viewer.expandedBefore ?? viewer.expanded,
+          ...(viewer.seenAt !== undefined ? { seenAt: viewer.seenAt } : {}),
+        }
+      }
       continue
     }
     kept[chatKey] = settledChatViewer(viewer)
   }
   return kept
+}
+
+/**
+ * At most one chat's viewer, as `openChatViewer` keeps it. Stored before that
+ * rule, several can come back, with nothing to say which was opened last:
+ * keep the one of the chat the page loads on, if it has one, else none.
+ */
+export function oneChatViewer(chatViewers: Record<string, ChatViewerState>, pageChatId: string | null) {
+  const keys = Object.keys(chatViewers)
+  if (keys.length <= 1) return chatViewers
+  return pageChatId && chatViewers[pageChatId] ? { [pageChatId]: chatViewers[pageChatId] } : {}
 }
 
 /** A viewer as it reopens: a review opened at the file it was scrolled to. */
@@ -332,6 +381,7 @@ export const useRightSidebarStore = create<RightSidebarState>()(
           const { [chatKey]: _removed, ...rest } = state.chatViewers
           return { chatViewers: rest }
         }),
+      openChatViewer: (chatKey, viewer) => set({ chatViewers: { [chatKey]: viewer } }),
       setViewerWidth: (widthPx) => set((state) => (state.viewerWidthPx === widthPx ? state : { viewerWidthPx: widthPx })),
     }),
     {
@@ -343,7 +393,9 @@ export const useRightSidebarStore = create<RightSidebarState>()(
       // in `persistedChatViewers` existed must not reopen either.
       merge: (persisted, current) => {
         const state = { ...current, ...(persisted as Partial<RightSidebarState>) }
-        return { ...state, chatViewers: persistedChatViewers(state.chatViewers ?? {}) }
+        const pageChatId = typeof window === "undefined" ? null : chatIdFromChatPath(window.location.pathname)
+        const fresh = freshChatViewers(persistedChatViewers(state.chatViewers ?? {}), Date.now())
+        return { ...state, chatViewers: oneChatViewer(fresh, pageChatId) }
       },
     }
   )

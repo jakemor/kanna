@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import {
   DEFAULT_RIGHT_SIDEBAR_SIZE,
+  freshChatViewers,
   migrateRightSidebarStore,
+  oneChatViewer,
   persistedChatViewers,
   RIGHT_SIDEBAR_MAX_WIDTH_PX,
   RIGHT_SIDEBAR_MIN_WIDTH_PX,
   useRightSidebarStore,
+  VIEWER_RESTORE_WINDOW_MS,
 } from "./rightSidebarStore"
 
 const PROJECT_ID = "project-1"
@@ -206,5 +209,37 @@ describe("persistedChatViewers", () => {
     const chat = { item: { kind: "chat" as const, chatId: "sub" }, expanded: false }
     const kept = persistedChatViewers({ zip: { ...attachment("a.tar.gz", "application/gzip"), returnTo: chat } as never })
     expect(kept.zip?.item).toEqual(chat.item)
+  })
+})
+
+describe("oneChatViewer", () => {
+  const file = { item: { kind: "file", projectId: "p1", path: "a.md" }, expanded: false } as const
+  const chat = { item: { kind: "chat", chatId: "sub-1" }, expanded: false } as const
+
+  test("keeps a lone viewer, whatever chat the page loads on", () => {
+    expect(oneChatViewer({ a: file }, "b")).toEqual({ a: file })
+    expect(oneChatViewer({}, "b")).toEqual({})
+  })
+
+  test("of several stored before the rule, keeps the page's chat's, else none", () => {
+    expect(oneChatViewer({ a: file, b: chat }, "b")).toEqual({ b: chat })
+    expect(oneChatViewer({ a: file, b: chat }, "c")).toEqual({})
+    expect(oneChatViewer({ a: file, b: chat }, null)).toEqual({})
+  })
+})
+
+describe("freshChatViewers", () => {
+  const file = { item: { kind: "file", projectId: "p1", path: "a.md" }, expanded: false } as const
+  const now = 10 * VIEWER_RESTORE_WINDOW_MS
+
+  test("on reload drops what was out of sight longer than the window, and keeps the unstamped", () => {
+    expect(freshChatViewers({
+      old: { ...file, seenAt: now - VIEWER_RESTORE_WINDOW_MS - 1 },
+      recent: { ...file, seenAt: now - VIEWER_RESTORE_WINDOW_MS },
+      unstamped: file,
+    }, now)).toEqual({
+      recent: { ...file, seenAt: now - VIEWER_RESTORE_WINDOW_MS },
+      unstamped: file,
+    })
   })
 })

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, test } from "bun:test"
-import { DEFAULT_RIGHT_SIDEBAR_SIZE, persistedChatViewers, persistedRightSidebarState, useRightSidebarStore } from "./rightSidebarStore"
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test"
+import { DEFAULT_RIGHT_SIDEBAR_SIZE, persistedChatViewers, persistedRightSidebarState, useRightSidebarStore, VIEWER_RESTORE_WINDOW_MS } from "./rightSidebarStore"
 import { getChatViewer, openViewer, useViewerStore } from "./viewerStore"
 
 const FILE = { kind: "file", projectId: "p1", path: "README.md" } as const
@@ -48,7 +48,6 @@ describe("viewerStore", () => {
     useViewerStore.getState().close()
     useViewerStore.getState().setChat("chat-1")
     expect(useRightSidebarStore.getState().viewerWidthPx).toBe(560)
-    expect(getChatViewer()).toEqual({ item: FILE, expanded: false })
   })
 
   test("the width is kept across a reload, with the viewers", () => {
@@ -66,14 +65,110 @@ describe("viewerStore", () => {
     expect(getChatViewer()?.item).toEqual({ ...DIFF, path: "src/b.ts" })
   })
 
-  test("closing clears only this chat's viewer", () => {
+  test("opening in one chat shuts the viewer left open in every other", () => {
     openViewer(FILE)
     useViewerStore.getState().setChat("chat-2")
     openViewer(DIFF)
-    useViewerStore.getState().close()
-    expect(getChatViewer()).toBeNull()
+    expect(Object.keys(useRightSidebarStore.getState().chatViewers)).toEqual(["chat-2"])
     useViewerStore.getState().setChat("chat-1")
-    expect(getChatViewer()?.item).toEqual(FILE)
+    expect(getChatViewer()).toBeNull()
+  })
+
+  test("the delegated list from the navbar counts as an open", () => {
+    openViewer(FILE)
+    useViewerStore.getState().setChat("chat-2")
+    openViewer({ kind: "delegated", chatId: "chat-2" })
+    expect(Object.keys(useRightSidebarStore.getState().chatViewers)).toEqual(["chat-2"])
+  })
+
+  test("switching chats shuts nothing", () => {
+    openViewer(FILE)
+    useViewerStore.getState().setChat("chat-2")
+    useViewerStore.getState().setChat("chat-3")
+    useViewerStore.getState().setChat("chat-1")
+    expect(getChatViewer()).toEqual({ item: FILE, expanded: false })
+  })
+
+  test("changes inside one chat's pane leave another chat's alone", () => {
+    // Two at once, as a reload of state stored before the one-viewer rule can leave.
+    useRightSidebarStore.setState({ chatViewers: { "chat-1": { item: FILE, expanded: false }, "chat-2": { item: CHAT, expanded: false } } })
+    useViewerStore.getState().setChat("chat-2")
+    useViewerStore.getState().replace({ kind: "chat", chatId: "sub-2" })
+    useViewerStore.getState().toggleExpanded()
+    useViewerStore.getState().stepBack()
+    expect(getChatViewer()).toBeNull()
+    expect(useRightSidebarStore.getState().chatViewers["chat-1"]).toMatchObject({ item: FILE, expanded: false })
+  })
+
+  describe("a panel out of sight for more than an hour", () => {
+    const T0 = new Date("2026-12-11T09:00:00Z").getTime()
+    beforeEach(() => setSystemTime(T0))
+    afterEach(() => setSystemTime())
+
+    test("is stamped when its chat is left, and unstamped when it is back in time", () => {
+      openViewer(FILE)
+      expect(getChatViewer()).not.toHaveProperty("seenAt")
+      useViewerStore.getState().setChat("chat-2")
+      expect(useRightSidebarStore.getState().chatViewers["chat-1"]?.seenAt).toBe(T0)
+
+      setSystemTime(T0 + VIEWER_RESTORE_WINDOW_MS)
+      useViewerStore.getState().setChat("chat-1")
+      expect(getChatViewer()).toEqual({ item: FILE, expanded: false })
+    })
+
+    test("is gone when its chat is come back to", () => {
+      openViewer(FILE)
+      useViewerStore.getState().setChat("chat-2")
+      setSystemTime(T0 + VIEWER_RESTORE_WINDOW_MS + 1)
+      useViewerStore.getState().setChat("chat-1")
+      expect(getChatViewer()).toBeNull()
+    })
+
+    test("counts from when it was last seen, not when it was opened", () => {
+      openViewer(FILE)
+      setSystemTime(T0 + 3 * VIEWER_RESTORE_WINDOW_MS)
+      useViewerStore.getState().setChat("chat-2")
+      setSystemTime(T0 + 3 * VIEWER_RESTORE_WINDOW_MS + 60_000)
+      useViewerStore.getState().setChat("chat-1")
+      expect(getChatViewer()?.item).toEqual(FILE)
+    })
+
+    test("hidden with the tab or the chat page, it is checked when the page shows the chat again", () => {
+      openViewer(FILE)
+      useViewerStore.getState().markSeen()
+      // While it is on screen nothing shuts it, however old the stamp.
+      setSystemTime(T0 + 2 * VIEWER_RESTORE_WINDOW_MS)
+      expect(getChatViewer()?.item).toEqual(FILE)
+      // The chat page mounting again on the same chat.
+      useViewerStore.getState().setChat("chat-1")
+      expect(getChatViewer()).toBeNull()
+    })
+
+    test("a tab shown again checks the panel it hid", () => {
+      openViewer(FILE)
+      useViewerStore.getState().markSeen()
+      setSystemTime(T0 + VIEWER_RESTORE_WINDOW_MS)
+      useViewerStore.getState().markShown()
+      expect(getChatViewer()).toEqual({ item: FILE, expanded: false })
+
+      useViewerStore.getState().markSeen()
+      setSystemTime(T0 + 2 * VIEWER_RESTORE_WINDOW_MS + 1)
+      useViewerStore.getState().markShown()
+      expect(getChatViewer()).toBeNull()
+    })
+
+    test("an unstamped viewer, as stored before the stamp existed, is fresh", () => {
+      useRightSidebarStore.setState({ chatViewers: { "chat-2": { item: FILE, expanded: false } } })
+      setSystemTime(T0 + 10 * VIEWER_RESTORE_WINDOW_MS)
+      useViewerStore.getState().setChat("chat-2")
+      expect(getChatViewer()).toEqual({ item: FILE, expanded: false })
+    })
+
+    test("a stamp survives a chart dropped on reload, onto the chat under it", () => {
+      expect(persistedChatViewers({
+        "chat-1": { item: { kind: "chart", payload: { title: "x", type: "bar", data: [] } }, expanded: false, returnTo: { item: CHAT }, seenAt: T0 },
+      })).toEqual({ "chat-1": { item: CHAT, expanded: false, seenAt: T0 } })
+    })
   })
 
   test("keeps across a reload what can come back, a review at its scrolled file", () => {

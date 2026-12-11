@@ -548,6 +548,23 @@ export function ChatPage() {
   useLayoutEffect(() => {
     setViewerChat(state.activeChatId)
   }, [setViewerChat, state.activeChatId])
+  // The viewer's last-seen stamp, for `VIEWER_RESTORE_WINDOW_MS`: set when
+  // the tab is hidden, the page is left, or this page unmounts, and checked
+  // when the tab shows again (and by `setViewerChat`, on arriving at a chat).
+  useEffect(() => {
+    const { markSeen, markShown } = useViewerStore.getState()
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") markSeen()
+      else markShown()
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    window.addEventListener("pagehide", markSeen)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+      window.removeEventListener("pagehide", markSeen)
+      markSeen()
+    }
+  }, [])
   const projectLocalPath = state.runtime?.localPath ?? state.navbarLocalPath ?? null
   // A file link that would open in the editor (or a CSV that would open in
   // Numbers) opens in the viewer instead, when it's a file in this project

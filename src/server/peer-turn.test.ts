@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { ChatRemote } from "./events"
 import type { HarnessEvent, HarnessTurn } from "./harness-types"
 import { PeerCallError } from "./peer-client"
+import { createSecretsInbox } from "./peer-secrets"
 import { formatPeerSessionToken, parsePeerSessionToken, startPeerTurn, type PeerTurnArgs } from "./peer-turn"
 
 /**
@@ -450,5 +451,113 @@ describe("startPeerTurn", () => {
     expect(fake.of("cancel_chat")).toEqual([])
     expect(fake.of("read_chat")).toHaveLength(readsAtClose)
     expect(result(events)).toBeNull()
+  })
+})
+
+describe("secrets of this chat's sender, for the worker's chat", () => {
+  const STRIPE = "sk_live_4f9a2c7e9b1d"
+
+  function rows(events: HarnessEvent[]) {
+    return events.flatMap((event) => event.entry?.kind === "tool_call" || event.entry?.kind === "tool_result" ? [event.entry] : [])
+  }
+
+  /** A worker with a command waiting on secrets: the request rides on the pages given, with a real one-time key. */
+  function waitingWorker(keys: string[], listedOn: number[]) {
+    const inbox = createSecretsInbox()
+    const request = { id: "request-1", keys, key: inbox.issue("request-1").key }
+    const pages = [0, 1, 2, 3].map((index) => ({
+      ...page(index < 2 ? "running" : "completed", index === 1 ? [reply(1, "Done.")] : []),
+      ...(listedOn.includes(index) ? { secretRequests: [request] } : {}),
+    }))
+    return { inbox, request, fake: worker(pages) }
+  }
+
+  test("the names are offered when the turn starts, and a worker with no such tool is no trouble", async () => {
+    const fake = worker([page("completed", [reply(1, "Done.")]), page("completed")])
+    await collect(start(fake, { self: "main-mac", offered: ["STRIPE_KEY", "DB_URL"] }))
+    expect(fake.calls.map((call) => call.tool).slice(0, 3)).toEqual(["create_chat", "offer_secrets", "read_chat"])
+    expect(fake.of("offer_secrets")[0]!.input).toEqual({ chatId: "w1", names: ["STRIPE_KEY", "DB_URL"] })
+    // Not in the chat's own calls: an older worker's tools would refuse a field they do not know.
+    expect(fake.of("create_chat")[0]!.input).not.toHaveProperty("names")
+
+    const old = worker([page("completed", [reply(1, "Done.")]), page("completed")], {
+      offer_secrets: () => { throw new PeerCallError("studio is not a machine this one can delegate to, or the chat there is gone.", { final: true, status: 404 }) },
+    })
+    expect(result(await collect(start(old, { self: "main-mac", offered: ["STRIPE_KEY"] })))).toMatchObject({ subtype: "success" })
+
+    // Nothing to offer, nothing sent; a follow-up and a resumed turn offer again.
+    const none = worker([page("completed", [reply(1, "Done.")]), page("completed")])
+    await collect(start(none, { self: "main-mac", offered: [] }))
+    expect(none.of("offer_secrets")).toEqual([])
+    const resumed = worker([page("completed", [reply(9, "Done.")]), page("completed")])
+    await collect(start(resumed, { sessionToken: "w1:7", resumed: true, self: "main-mac", offered: ["STRIPE_KEY"] }))
+    expect(resumed.calls.map((call) => call.tool)[0]).toBe("offer_secrets")
+  })
+
+  test("a request read from the chat is answered once, sealed to its key, and recorded by name", async () => {
+    const { inbox, request, fake } = waitingWorker(["STRIPE_KEY", "DB_URL"], [0, 1])
+    const asked: string[][] = []
+    const events = await collect(start(fake, {
+      self: "main-mac",
+      lend: async (keys) => {
+        asked.push(keys)
+        return { STRIPE_KEY: STRIPE }
+      },
+    }))
+
+    // Listed on two reads, answered on the first.
+    expect(asked).toEqual([["STRIPE_KEY", "DB_URL"]])
+    const sent = fake.of("lend_secrets")
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.input).toMatchObject({ chatId: "w1", request: request.id, keys: ["STRIPE_KEY"] })
+    expect(JSON.stringify(fake.calls)).not.toContain(STRIPE)
+    // Only the worker's key opens it, for this chat and these names.
+    expect(inbox.open(sent[0]!.input, { from: "main-mac", to: "studio", chatId: "w1", keys: ["STRIPE_KEY"] }, "request-1")).toEqual({ STRIPE_KEY: STRIPE })
+
+    // The record in this chat's transcript: what was asked, what went, what did not.
+    expect(rows(events)).toMatchObject([
+      { kind: "tool_call", tool: { toolName: "lend_secrets", rawInput: { machine: "studio", keys: ["STRIPE_KEY", "DB_URL"] } } },
+      { kind: "tool_result", content: { lent: ["STRIPE_KEY"], missing: ["DB_URL"] } },
+    ])
+    expect(JSON.stringify(events)).not.toContain(STRIPE)
+    expect(result(events)).toMatchObject({ subtype: "success" })
+  })
+
+  test("an answer that fails is the worker's to report: this turn records it and goes on", async () => {
+    const { fake } = waitingWorker(["STRIPE_KEY"], [0])
+    const callPeer: PeerTurnArgs["callPeer"] = async (machine, tool, input, options) => {
+      if (tool === "lend_secrets") throw new PeerCallError("Nothing here is waiting for those secrets any more.", { final: true, status: 409 })
+      return fake.callPeer(machine, tool, input, options)
+    }
+    const events = await collect(start(fake, { callPeer, self: "main-mac", lend: async () => ({ STRIPE_KEY: STRIPE }) }))
+    expect(rows(events).at(-1)).toMatchObject({ kind: "tool_result", isError: true, content: "Nothing here is waiting for those secrets any more." })
+    expect(texts(events)).toContain("Done.")
+    expect(result(events)).toMatchObject({ subtype: "success" })
+    expect(JSON.stringify(events)).not.toContain(STRIPE)
+
+    // The same when this side cannot look the names up.
+    const broken = waitingWorker(["STRIPE_KEY"], [0])
+    const failed = await collect(start(broken.fake, { self: "main-mac", lend: async () => { throw new Error("Could not read from the keychain") } }))
+    expect(rows(failed).at(-1)).toMatchObject({ isError: true, content: "Could not read from the keychain" })
+    expect(broken.fake.of("lend_secrets")).toEqual([])
+    expect(result(failed)).toMatchObject({ subtype: "success" })
+  })
+
+  test("a turn that lends nothing ignores requests, and so does any turn a request that is not one", async () => {
+    const { fake } = waitingWorker(["STRIPE_KEY"], [0])
+    const events = await collect(start(fake))
+    expect(fake.of("lend_secrets")).toEqual([])
+    expect(rows(events)).toEqual([])
+
+    const junk = worker([
+      { ...page("running"), secretRequests: [{ id: 7, keys: ["A"], key: "k" }, { id: "x", keys: ["lowercase"], key: "k" }, { id: "y", keys: [], key: "k" }, { id: "z", keys: ["A"] }, "nonsense"] },
+      { ...page("completed", [reply(1, "Done.")]), secretRequests: "not a list" },
+      page("completed"),
+    ])
+    let asked = 0
+    const quiet = await collect(start(junk, { self: "main-mac", lend: async () => { asked += 1; return {} } }))
+    expect(asked).toBe(0)
+    expect(junk.of("lend_secrets")).toEqual([])
+    expect(result(quiet)).toMatchObject({ subtype: "success" })
   })
 })

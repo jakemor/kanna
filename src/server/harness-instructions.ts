@@ -29,6 +29,11 @@ export const KANNA_ORCHESTRATION_INSTRUCTIONS = [
   "- When the user stops this chat's turn while sub-chats it started are running, they choose whether those stop too. Adopted ones never do. Stop one yourself with `cancel_chat` when it is no longer needed.",
   "- A stopped chat holds its queue (`queuePaused`): nothing waiting in it starts until it is delivered with `update_queued_message` (action send_now), or another message is sent.",
   "- When a task needs credentials (API keys, tokens, passwords), ask with `request_secrets`. Never ask the user to paste one into the chat or to run the security command themselves. You never see the values: use them by name with `kanna secret exec KEY -- <command>`.",
+  // The three ways a secret moves without the user (`secret-chain.ts`,
+  // `secret-cli.ts`, `ChatOrchestrator.importSecret`), one line each.
+  "- When you create or obtain a credential yourself (a new API key, a deploy token, a generated password), save it right away: `kanna secret capture NAME -- <command that prints it>`. Don't print it, put it in a reply or write it to a file. Then use it by name. In a chat working for another chat, name what you saved in your reply.",
+  "- A chat can use the secrets of the chat that sent it work, on this machine or another, while its turn runs: `kanna secret exec` finds them, and `list_secrets` names them. So a secret a sub-chat needs is saved in your own project (`request_secrets`), and then you tell it so with `send_message`.",
+  "- To use a credential a sub-chat created, copy it into your project with `import_secret`, under a name you choose. `list_secrets` with a machine's name shows what is saved on another of the user's machines.",
   // Only the account's main machine is given `machines`, so this costs the
   // rest a line they never act on. A model id is per machine, which is why
   // the worker's list is read first.

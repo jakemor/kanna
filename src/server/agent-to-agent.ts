@@ -140,7 +140,10 @@ export function buildAgentToAgentNote(turn: AgentToAgentTurn): string {
 export function buildPromptRefusal(toolKind: string): string {
   const sender = "Another chat sent you this work, and nobody is watching this chat"
   if (toolKind === "request_secrets") {
-    return `${sender}, so nobody can enter secrets here. Ask that chat instead: name each secret you need and what it is for in your final reply, and end your turn. It can get them from the user. Once they are saved for this project, use them with \`kanna secret exec\`.`
+    // Saved on the sender's side, never here: this chat reads through to the
+    // sender's secrets while it works for it (`secret-chain.ts`), wherever
+    // the sender runs.
+    return `${sender}, so nobody can enter secrets here. Ask that chat instead: name each secret you need and what it is for in your final reply, and end your turn. It can ask the user and save them on its side. After that \`kanna secret exec\` here finds them: a chat can use the secrets of the chat that sent it work.`
   }
   if (toolKind === "exit_plan_mode") {
     return `${sender}, so nobody can approve a plan here. Give the plan as your final reply and end your turn: that chat decides whether it goes ahead.`

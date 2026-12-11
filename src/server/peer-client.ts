@@ -57,6 +57,8 @@ export interface PeerFleet {
 }
 
 export interface PeerClient {
+  /** This machine's name on the account, as kanna.sh gives it to the machines it calls. Null while unpaired. */
+  self(): string | null
   fleet(): Promise<PeerFleet>
   /** Runs one chat tool on another machine and returns its result. Throws `PeerCallError`. */
   callPeer(subdomain: string, tool: string, input: unknown, options?: { signal?: AbortSignal }): Promise<unknown>
@@ -87,6 +89,8 @@ export function createPeerClient(deps: PeerClientDeps): PeerClient {
   const requestTimeoutMs = deps.requestTimeoutMs ?? PEER_REQUEST_TIMEOUT_MS
 
   return {
+    self: () => deps.identity()?.subdomain ?? null,
+
     async fleet() {
       const identity = deps.identity()
       if (!identity) return { isMain: false, targets: [] }

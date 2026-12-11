@@ -4,6 +4,7 @@ import { fakeControlPlane, startMachine, until, type TestMachine } from "./__fix
 import type { CloudRequestClass } from "./cloud/guard"
 import { EventStore } from "./event-store"
 import { createPeerHandler, peerKeyedId, peerLinkChatId, peerNotFound } from "./peer-handler"
+import { createSecretsInbox, sealSecrets } from "./peer-secrets"
 
 /**
  * The worker's handler, called the way `server.ts` calls it: a request, its
@@ -133,6 +134,7 @@ describe("refusals", () => {
       identity: () => null,
       machineName: "unpaired",
       push: () => {},
+      secrets: () => machine.secrets,
     })
     await expectNotFound(call({ handle, identity: machine.identity }, "get_context"))
   })
@@ -572,6 +574,7 @@ describe("a writing call that arrives twice", () => {
       identity: () => machine.identity,
       machineName: "studio",
       push: () => {},
+      secrets: () => machine.secrets,
       now: () => clock,
     })
     const aged = { handle, identity: machine.identity }
@@ -669,5 +672,220 @@ describe("the link chat", () => {
     expect(new Set(ids).size).toBe(3)
     for (const id of ids) expect(id).toMatch(UUID)
     expect(peerLinkChatId("main-mac", 0)).toBe(peerLinkChatId("main-mac", 0))
+  })
+})
+
+describe("secrets, for chats the caller started", () => {
+  const STRIPE = "sk_live_4f9a2c7e9b1d"
+
+  async function delegatedChat(machine: TestMachine, caller = CALLER) {
+    const { chatId } = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine), { caller }))
+    await until(() => machine.codex.hasOpenTurn(chatId), "the delegated turn")
+    return chatId
+  }
+
+  /** What the caller reads: the requests waiting on it for this chat. */
+  async function requests(machine: TestMachine, chatId: string, caller = CALLER) {
+    const read = await ok<{ secretRequests?: Array<{ id: string; keys: string[]; key: string }> }>(call(machine, "read_chat", { chatId }, { caller }))
+    return read.secretRequests ?? []
+  }
+
+  /** A command in the chat asking for a secret its own project lacks. Settles when the caller answers, or the wait runs out. */
+  function pull(machine: TestMachine, chatId: string, keys: string[]) {
+    const pending = machine.agent.secretChain.borrow(chatId, keys)
+    pending.catch(() => {})
+    return pending
+  }
+
+  function answer(machine: TestMachine, chatId: string, request: { id: string; key: string }, values: Record<string, string>, caller = CALLER) {
+    const keys = Object.keys(values)
+    return { chatId, request: request.id, keys, ...sealSecrets(request.key, { from: caller, to: machine.subdomain, chatId, keys }, values) }
+  }
+
+  function linkRows(machine: TestMachine, name: string) {
+    return machine.entries(peerLinkChatId(CALLER, 0)).filter((entry) => entry.kind === "tool_call" && entry.tool.toolName === name)
+  }
+
+  test("a command's request waits in read_chat for the caller, and lend_secrets hands it the values, once", async () => {
+    const machine = await worker()
+    const chatId = await delegatedChat(machine)
+    expect(await requests(machine, chatId)).toEqual([])
+
+    const pending = pull(machine, chatId, ["STRIPE_KEY", "DB_URL"])
+    const [request] = await requests(machine, chatId)
+    expect(request).toMatchObject({ keys: ["STRIPE_KEY", "DB_URL"] })
+    expect(Buffer.from(request!.key, "base64url")).toHaveLength(32)
+    expect(Object.keys(request!).sort()).toEqual(["id", "key", "keys"])
+
+    // The caller has one of the two, and says so by sending only that one.
+    const body = answer(machine, chatId, request!, { STRIPE_KEY: STRIPE })
+    expect(await ok<Record<string, unknown>>(call(machine, "lend_secrets", body))).toEqual({ taken: ["STRIPE_KEY"] })
+    expect(await pending).toMatchObject({ values: { STRIPE_KEY: STRIPE }, missing: ["DB_URL"], from: { STRIPE_KEY: CALLER } })
+    expect(await requests(machine, chatId)).toEqual([])
+
+    // The same answer again finds nobody waiting, and is not stored for later.
+    const replay = await call(machine, "lend_secrets", body)
+    expect(replay.status).toBe(409)
+    // Nothing of it is on this machine: not its store, not a transcript.
+    expect(await machine.secrets.listAll()).toEqual([])
+    expect(JSON.stringify([machine.entries(chatId), machine.entries(peerLinkChatId(CALLER, 0))])).not.toContain(STRIPE)
+  })
+
+  test("the request is shown only to the caller that started the chat, in a read of that chat", async () => {
+    const machine = await worker()
+    const chatId = await delegatedChat(machine)
+    const other = await delegatedChat(machine)
+    const theirs = await delegatedChat(machine, "other-main")
+    void pull(machine, chatId, ["STRIPE_KEY"])
+    expect(await requests(machine, chatId)).toHaveLength(1)
+    expect(await requests(machine, other)).toEqual([])
+    expect(await requests(machine, theirs, "other-main")).toEqual([])
+    await expectNotFound(call(machine, "read_chat", { chatId }, { caller: "other-main" }))
+  })
+
+  test("an answer for another chat, under other names, changed on the way or sealed by another machine is refused", async () => {
+    const machine = await worker()
+    const chatId = await delegatedChat(machine)
+    const other = await delegatedChat(machine)
+
+    // The request of one chat, answered as if for another of the caller's.
+    void pull(machine, chatId, ["STRIPE_KEY"])
+    const [first] = await requests(machine, chatId)
+    expect((await call(machine, "lend_secrets", { ...answer(machine, chatId, first!, { STRIPE_KEY: STRIPE }), chatId: other })).status).toBe(409)
+    // A name that was not asked for.
+    const extra = await call(machine, "lend_secrets", answer(machine, chatId, first!, { STRIPE_KEY: STRIPE, AWS_SECRET: "x" }))
+    expect(extra.status).toBe(400)
+    expect((await extra.json() as { error: string }).error).toContain("names that were asked for")
+    // Sealed for another chat: the names and the request match, the context does not.
+    const moved = { chatId, request: first!.id, keys: ["STRIPE_KEY"], ...sealSecrets(first!.key, { from: CALLER, to: machine.subdomain, chatId: other, keys: ["STRIPE_KEY"] }, { STRIPE_KEY: STRIPE }) }
+    const refused = await call(machine, "lend_secrets", moved)
+    expect(refused.status).toBe(400)
+    expect((await refused.json() as { error: string }).error).toContain("could not be read")
+    // Its key went with that try: even the right answer is too late for this request.
+    expect((await call(machine, "lend_secrets", answer(machine, chatId, first!, { STRIPE_KEY: STRIPE }))).status).toBe(409)
+
+    // Sealed as another machine would, and changed on the way.
+    void pull(machine, chatId, ["STRIPE_KEY"])
+    const second = (await requests(machine, chatId)).find((request) => request.id !== first!.id)!
+    const forged = { chatId, request: second.id, keys: ["STRIPE_KEY"], ...sealSecrets(second.key, { from: "other-main", to: machine.subdomain, chatId, keys: ["STRIPE_KEY"] }, { STRIPE_KEY: STRIPE }) }
+    expect((await call(machine, "lend_secrets", forged)).status).toBe(400)
+    void pull(machine, chatId, ["STRIPE_KEY"])
+    const third = (await requests(machine, chatId)).find((request) => request.id !== first!.id && request.id !== second.id)!
+    const good = answer(machine, chatId, third, { STRIPE_KEY: STRIPE })
+    const bytes = Buffer.from(good.data, "base64url")
+    bytes[2]! ^= 1
+    expect((await call(machine, "lend_secrets", { ...good, data: bytes.toString("base64url") })).status).toBe(400)
+  })
+
+  test("a chat outside the caller's link is not found by any of them", async () => {
+    const machine = await worker()
+    const own = await machine.userChat("the user's own work")
+    const theirs = await delegatedChat(machine, "other-main")
+    await delegatedChat(machine)
+    await machine.secrets.set({ id: machine.project.id, localPath: machine.project.localPath }, "DEPLOY_TOKEN", "tok")
+    const sealTo = createSecretsInbox().issue("x").key
+    for (const chatId of [own, theirs, peerLinkChatId(CALLER, 0), "no-such-chat"]) {
+      await expectNotFound(call(machine, "get_secret", { chatId, key: "DEPLOY_TOKEN", sealTo }))
+      await expectNotFound(call(machine, "offer_secrets", { chatId, names: ["A"] }))
+      await expectNotFound(call(machine, "lend_secrets", { chatId, request: "r", keys: [] }))
+    }
+    // And only through kanna.sh's forward route.
+    for (const tool of ["offer_secrets", "lend_secrets", "get_secret", "list_secrets"]) {
+      await expectNotFound(call(machine, tool, {}, { requestClass: "local" }))
+      await expectNotFound(call(machine, tool, {}, { caller: null }))
+    }
+    expect(linkRows(machine, "get_secret")).toEqual([])
+  })
+
+  test("when the caller never answers, the wait runs out with the reason, and the request is gone", async () => {
+    const machine = await startMachine(fakeControlPlane(), "studio", { pullTimeoutMs: 40 })
+    cleanups.push(machine.cleanup)
+    const chatId = await delegatedChat(machine)
+    const pending = pull(machine, chatId, ["STRIPE_KEY"])
+    const [request] = await requests(machine, chatId)
+    await expect(pending).rejects.toThrow(`${CALLER} did not send STRIPE_KEY within`)
+    await expect(pending).rejects.toThrow("only while it is running this chat's turn there")
+    expect(await requests(machine, chatId)).toEqual([])
+    expect((await call(machine, "lend_secrets", answer(machine, chatId, request!, { STRIPE_KEY: STRIPE }))).status).toBe(409)
+  })
+
+  test("offer_secrets says what the chat can use from the caller, replaced by the next offer", async () => {
+    const machine = await worker()
+    const chatId = await delegatedChat(machine)
+    expect(await ok<Record<string, unknown>>(call(machine, "offer_secrets", { chatId, names: ["STRIPE_KEY", "DB_URL"] }))).toEqual({ offered: 2 })
+    expect(await machine.agent.secretChain.names(chatId)).toEqual([{ key: "STRIPE_KEY", from: CALLER }, { key: "DB_URL", from: CALLER }])
+    await ok(call(machine, "offer_secrets", { chatId, names: ["DB_URL"] }))
+    expect(await machine.agent.secretChain.names(chatId)).toEqual([{ key: "DB_URL", from: CALLER }])
+    for (const names of [["lowercase"], ["A", "A"], "A", [7]]) {
+      expect((await call(machine, "offer_secrets", { chatId, names })).status).toBe(400)
+    }
+    // Names are not values, and offering is not saving.
+    expect(await machine.secrets.listAll()).toEqual([])
+  })
+
+  test("get_secret seals one of the chat's project's secrets to the caller's key, and the link chat records the name", async () => {
+    const machine = await worker()
+    const chatId = await delegatedChat(machine)
+    await machine.secrets.set({ id: machine.project.id, localPath: machine.project.localPath }, "DEPLOY_TOKEN", "tok_live_8c1e5f20a7")
+    const inbox = createSecretsInbox()
+    const sealed = await ok<Record<string, string>>(call(machine, "get_secret", { chatId, key: "DEPLOY_TOKEN", sealTo: inbox.issue("import").key }))
+    expect(Object.keys(sealed).sort()).toEqual(["data", "from", "iv", "key"])
+    expect(JSON.stringify(sealed)).not.toContain("tok_live_8c1e5f20a7")
+    // Bound to this machine, the caller, the chat and the name.
+    expect(inbox.open(sealed, { from: machine.subdomain, to: CALLER, chatId, keys: ["DEPLOY_TOKEN"] }, "import")).toEqual({ DEPLOY_TOKEN: "tok_live_8c1e5f20a7" })
+
+    const rows = machine.entries(peerLinkChatId(CALLER, 0)).filter((entry) => entry.kind === "tool_call" || entry.kind === "tool_result").slice(-2)
+    expect(rows).toMatchObject([
+      { kind: "tool_call", tool: { toolName: "get_secret", rawInput: { chatId, key: "DEPLOY_TOKEN" } } },
+      { kind: "tool_result", content: { sent: ["DEPLOY_TOKEN"] } },
+    ])
+    expect(JSON.stringify(machine.entries(peerLinkChatId(CALLER, 0)))).not.toContain("tok_live_8c1e5f20a7")
+  })
+
+  test("get_secret refuses a name the project lacks, a key that is no key, and gives no other project's", async () => {
+    const machine = await worker()
+    const chatId = await delegatedChat(machine)
+    const sealTo = createSecretsInbox().issue("x").key
+    const missing = await call(machine, "get_secret", { chatId, key: "NOT_SAVED", sealTo })
+    expect(missing.status).toBe(400)
+    expect(await missing.json()).toEqual({ error: "No secret named NOT_SAVED is saved for that chat's project on studio." })
+    await machine.secrets.set({ id: machine.project.id, localPath: machine.project.localPath }, "DEPLOY_TOKEN", "tok")
+    expect((await call(machine, "get_secret", { chatId, key: "DEPLOY_TOKEN", sealTo: "AAAA" })).status).toBe(400)
+    expect((await call(machine, "get_secret", { chatId, key: "lowercase", sealTo })).status).toBe(400)
+    expect((await call(machine, "get_secret", { chatId, key: "DEPLOY_TOKEN" })).status).toBe(400)
+    expect(linkRows(machine, "get_secret")).toEqual([])
+  })
+
+  test("list_secrets names this machine's secrets by project, and no value", async () => {
+    const machine = await worker()
+    expect(await ok<Record<string, unknown>>(call(machine, "list_secrets"))).toEqual({ machine: "studio", projects: [] })
+    await machine.secrets.set({ id: machine.project.id, localPath: machine.project.localPath }, "DEPLOY_TOKEN", "tok_live_8c1e5f20a7")
+    const response = await call(machine, "list_secrets")
+    const text = await response.text()
+    expect(JSON.parse(text)).toMatchObject({
+      machine: "studio",
+      projects: [{ projectId: machine.project.id, path: machine.project.localPath, secrets: [{ key: "DEPLOY_TOKEN" }] }],
+    })
+    expect(text).not.toContain("tok_live_8c1e5f20a7")
+    // It made no link chat: listing is not starting anything.
+    expect(machine.store.state.chatsById.size).toBe(0)
+  })
+
+  test("a link chat from 0.92.0, titled 'Peer: <caller>' and nothing more, still stands for its machine", async () => {
+    const machine = await worker()
+    // As 0.92.0 made it, before `peerMachine` existed.
+    await machine.commands.create(machine.project.id, undefined, { chatId: peerLinkChatId(CALLER, 0), delegator: false })
+    await machine.commands.rename(peerLinkChatId(CALLER, 0), `Peer: ${CALLER}`)
+    const chatId = await delegatedChat(machine)
+    expect(machine.store.getChat(peerLinkChatId(CALLER, 0))?.peerMachine).toBeUndefined()
+
+    const pending = pull(machine, chatId, ["STRIPE_KEY"])
+    const [request] = await requests(machine, chatId)
+    await ok(call(machine, "lend_secrets", answer(machine, chatId, request!, { STRIPE_KEY: STRIPE })))
+    expect(await pending).toMatchObject({ values: { STRIPE_KEY: STRIPE }, from: { STRIPE_KEY: CALLER } })
+    // A chat somebody merely named that way is an ordinary chat.
+    const lookalike = await machine.store.createChat(machine.project.id)
+    await machine.commands.rename(lookalike.id, `Peer: ${CALLER}`)
+    expect(machine.lender.machineOf(machine.store.getChat(lookalike.id)!)).toBeNull()
   })
 })

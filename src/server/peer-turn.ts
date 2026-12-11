@@ -12,13 +12,21 @@
  * said nothing since the last message sent. It is how a later turn, or this
  * one resumed after a restart, knows which chat to message, where to read on
  * from, and whether a reply has come yet.
+ *
+ * Reading the worker's chat is also how this machine hears that a command
+ * there is waiting on a secret of this chat's sender (`secret-chain.ts`). It
+ * answers from here, for as long as the turn runs and no longer: the worker
+ * is given no way to ask on its own, so a turn that has ended lends nothing.
  */
 
+import { isSecretKey, SECRET_REQUEST_MAX_FIELDS } from "../shared/secrets"
+import { normalizeToolCall } from "../shared/tools"
 import type { AgentProvider, TranscriptEntry } from "../shared/types"
 import { AsyncQueue } from "./async-queue"
 import type { ChatRemote } from "./events"
 import type { HarnessEvent, HarnessTurn } from "./harness-types"
 import { PEER_CALL_KEY_FIELD, PeerCallError, type PeerClient } from "./peer-client"
+import { sealSecrets } from "./peer-secrets"
 import { timestamped } from "./transcript"
 
 const POLL_MS = 3_000
@@ -54,6 +62,16 @@ export interface PeerTurnArgs {
   now?: () => number
   /** The key of this turn's one writing call. Tests fix it. */
   newCallKey?: () => string
+  /** This machine's name on the account. What it encrypts for the worker is bound to it. */
+  self?: string
+  /**
+   * The values this chat may hand the worker's chat, of the names asked for:
+   * its own project's and its sender's (`SecretChain.lend`). Without it the
+   * turn lends nothing.
+   */
+  lend?: (keys: string[]) => Promise<Record<string, string>>
+  /** The names `lend` could answer for, told to the worker when the turn starts so its `list_secrets` need not ask. */
+  offered?: string[]
 }
 
 /** Which chat on the worker, how far it has been read, and whether it has replied to the last message sent. */
@@ -74,6 +92,8 @@ interface ReadPage {
     totalChars?: number
   }>
   next?: Record<string, unknown>
+  /** Secrets a command in the chat, or in one under it, is waiting on. See `lendRequested`. */
+  secretRequests?: unknown
 }
 
 export function formatPeerSessionToken(position: PeerPosition) {
@@ -200,6 +220,43 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
         }
       }
 
+      // Best effort: a worker from before this has no such tool, and its
+      // chat still runs.
+      if (args.offered?.length) {
+        await args.callPeer(remote.machine, "offer_secrets", { chatId: position.chatId, names: args.offered }, { signal }).catch(() => {})
+      }
+
+      /** Requests answered already: one can be listed twice before the worker has taken its answer. */
+      const answered = new Set<string>()
+      /**
+       * Sends the worker the secrets a command there is waiting on, encrypted
+       * to the key that came with the request. Each one leaves a row in this
+       * transcript with the names: the record, on this machine, of what was
+       * lent and when. A failure is the worker's to report (its command
+       * gives up waiting), and never ends this turn.
+       */
+      const lendRequested = async (requests: unknown, chatId: string) => {
+        if (!args.lend || !args.self || !Array.isArray(requests)) return
+        for (const request of requests as Array<{ id?: unknown; keys?: unknown; key?: unknown }>) {
+          const { id, key } = request
+          const keys = Array.isArray(request.keys) ? request.keys.filter((name): name is string => typeof name === "string" && isSecretKey(name)) : []
+          if (typeof id !== "string" || typeof key !== "string" || keys.length === 0 || keys.length > SECRET_REQUEST_MAX_FIELDS || answered.has(id)) continue
+          answered.add(id)
+          const tool = normalizeToolCall({ toolName: "lend_secrets", toolId: `kanna-${crypto.randomUUID()}`, input: { machine: remote.machine, keys } })
+          emit({ kind: "tool_call", tool })
+          try {
+            const values = await args.lend(keys)
+            const lent = keys.filter((name) => name in values)
+            const sealed = sealSecrets(key, { from: args.self, to: remote.machine, chatId, keys: lent }, Object.fromEntries(lent.map((name) => [name, values[name]!])))
+            await args.callPeer(remote.machine, "lend_secrets", { chatId, request: id, keys: lent, ...sealed }, { signal })
+            emit({ kind: "tool_result", toolId: tool.toolId, content: { lent, missing: keys.filter((name) => !lent.includes(name)) } })
+          } catch (error) {
+            if (signal.aborted) throw error
+            emit({ kind: "tool_result", toolId: tool.toolId, content: error instanceof Error ? error.message : String(error), isError: true })
+          }
+        }
+      }
+
       /** Mirrors everything after the cursor and returns the chat's status. */
       const drain = async (at: PeerPosition) => {
         let request: Record<string, unknown> = { after: at.cursor, kinds: READ_KINDS }
@@ -230,6 +287,7 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
             // on resume and never loses one.
             token(at)
           }
+          await lendRequested(page.secretRequests, at.chatId)
           if (!page.next) return page.chat?.status ?? "idle"
           request = page.next
         }

@@ -23,6 +23,13 @@
  * retries when no answer reached it, and the first try may have landed. Each
  * such call carries a key (`PEER_CALL_KEY_FIELD`), and a key runs once. See
  * `once`, and the two tools below for what holds across a restart.
+ *
+ * Secrets cross here too, both ways, and only for chats the caller started.
+ * A chat here uses a secret of the chat that sent it work: its request waits
+ * in `read_chat`'s answer for the caller, which sends the value with
+ * `lend_secrets` (`secret-chain.ts`). And the caller imports one saved here
+ * with `get_secret`. Values travel encrypted to a one-time key
+ * (`peer-secrets.ts`); the names do not need to be.
  */
 
 import { createHash } from "node:crypto"
@@ -36,6 +43,12 @@ import { ORCHESTRATION_TOOLS } from "./kanna-orchestration-tools"
 import { KannaToolRuntime, type KannaToolDefinition } from "./kanna-tools"
 import type { ChatOrchestrator } from "./orchestrator"
 import { PEER_CALL_KEY_FIELD } from "./peer-client"
+import { createSecretsInbox, PeerSecretsError, sealSecrets } from "./peer-secrets"
+import type { RemoteLender } from "./secret-chain"
+import { buildSecretsList, type SecretsService } from "./secrets"
+import { timestamped } from "./transcript"
+import { isSecretKey, SECRET_REQUEST_MAX_FIELDS } from "../shared/secrets"
+import { normalizeToolCall } from "../shared/tools"
 
 /** Every path the handler owns. A request under it never reaches another route. */
 export const PEER_PATH_PREFIX = "/api/peer/"
@@ -45,6 +58,17 @@ const MAX_BODY_BYTES = 1024 * 1024
 
 const WRITE_TOOLS = ["create_chat", "send_message", "cancel_chat"] as const
 type WriteTool = typeof WRITE_TOOLS[number]
+/** Served here and nowhere else: no agent on this machine has them. `list_secrets` shares a chat tool's name and nothing more. */
+const SECRET_TOOLS = ["offer_secrets", "lend_secrets", "get_secret", "list_secrets"]
+/**
+ * How long a chat here waits for the caller to send a secret. The caller
+ * sees the request on its next read of the chat, every 3 s while it runs the
+ * chat's turn, so this is five of those. Past it nobody is reading, and the
+ * command is told so instead of hanging.
+ */
+const PULL_TIMEOUT_MS = 15_000
+/** Names one caller can offer one chat. More than any project holds. */
+const MAX_OFFERED_NAMES = 500
 
 /** What a call's key may be: the caller sends a UUID. */
 const CALL_KEY = /^[0-9A-Za-z-]{16,64}$/
@@ -138,7 +162,26 @@ export interface PeerHandlerDeps {
   machineName: string
   /** Push the snapshots a call changed. */
   push: (change: ChatChange) => void
+  /** This machine's secrets, for `get_secret` and `list_secrets`. A getter: no keychain is touched until one is asked for. */
+  secrets: () => SecretsService
   now?: () => number
+  /** Tests shorten it. See `PULL_TIMEOUT_MS`. */
+  pullTimeoutMs?: number
+}
+
+/** A chat here waiting on a secret from the caller, as `read_chat` shows it to the caller. */
+interface SecretPull {
+  id: string
+  keys: string[]
+  /** The one-time key to encrypt the answer to. */
+  key: string
+  settle: (values: Record<string, string>) => void
+}
+
+function secretNames(value: unknown, max: number): string[] | null {
+  if (!Array.isArray(value) || value.length > max) return null
+  const names = value.filter((name): name is string => typeof name === "string" && isSecretKey(name))
+  return names.length === value.length && new Set(names).size === names.length ? names : null
 }
 
 export function createPeerHandler(deps: PeerHandlerDeps) {
@@ -148,6 +191,58 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
   const creating = new Map<string, Promise<string>>()
   /** Keyed calls and their answers, oldest first. See `once`. */
   const answers = new Map<string, { at: number; answer: Promise<Answer> }>()
+  /** The keys secrets are encrypted to on their way here. */
+  const inbox = createSecretsInbox({ now })
+  /** Secrets chats here are waiting on, by the chat the caller started. Shown to the caller in `read_chat`. */
+  const pulls = new Map<string, Map<string, SecretPull>>()
+  /** The names each caller said its chat can use, by that chat. In memory: the next turn's start sends them again. */
+  const offered = new Map<string, string[]>()
+
+  /**
+   * The machine a link chat stands for. Link chats made by 0.92.0 have no
+   * `peerMachine`, only the title "Peer: <caller>", so those are told by
+   * their id, which a caller's name fixes (`peerLinkChatId`).
+   */
+  function machineOf(chat: { id: string; title: string; peerMachine?: string }) {
+    if (chat.peerMachine) return chat.peerMachine
+    const legacy = /^Peer: (.+)$/.exec(chat.title)?.[1]
+    if (!legacy) return null
+    for (let generation = 0; generation < 8; generation += 1) {
+      if (peerLinkChatId(legacy, generation) === chat.id) return legacy
+    }
+    return null
+  }
+
+  /**
+   * This machine's part in `SecretChain`: what a chat here can ask of the
+   * machine that sent it work. A pull waits to be read: this machine cannot
+   * call that one, which reads the chat every few seconds for as long as it
+   * runs the chat's turn. So a running turn over there is the whole grant,
+   * and with none the wait runs out.
+   */
+  const lender: RemoteLender = {
+    machineOf,
+    offered: (chatId) => offered.get(chatId) ?? [],
+    pull(chatId, keys) {
+      const sender = store.getChat(store.getChat(chatId)?.createdByChatId ?? "")
+      const machine = (sender && machineOf(sender)) ?? "The machine that sent this work"
+      const id = crypto.randomUUID()
+      const waiting = pulls.get(chatId) ?? new Map<string, SecretPull>()
+      pulls.set(chatId, waiting)
+      return new Promise<Record<string, string>>((resolve, reject) => {
+        const done = () => {
+          clearTimeout(timer)
+          waiting.delete(id)
+          if (waiting.size === 0) pulls.delete(chatId)
+        }
+        const timer = setTimeout(() => {
+          done()
+          reject(new Error(`${machine} did not send ${keys.join(", ")} within ${Math.round((deps.pullTimeoutMs ?? PULL_TIMEOUT_MS) / 1000)} s. It lends a secret only while it is running this chat's turn there, and only when it can reach this machine.`))
+        }, deps.pullTimeoutMs ?? PULL_TIMEOUT_MS)
+        waiting.set(id, { id, keys, key: inbox.issue(id).key, settle: (values) => { done(); resolve(values) } })
+      })
+    },
+  }
 
   /**
    * Runs a keyed call once and gives every repeat the same answer. A repeat
@@ -340,7 +435,60 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     return runTool({ name: "send_message", input, actorChatId, audit: true, rowIds })
   }
 
-  return async function handlePeerRequest(req: Request, url: URL, requestClass: CloudRequestClass): Promise<Response> {
+  /**
+   * `lend_secrets`: the caller's answer to a pull, the values it has of the
+   * names asked for. Opened here and handed to the command that is waiting,
+   * which keeps them for its turn and no longer. Nothing is stored.
+   */
+  function lendSecrets(caller: string, input: Record<string, unknown>, chatId: string, machine: string): Answer {
+    const pull = typeof input.request === "string" ? pulls.get(chatId)?.get(input.request) : undefined
+    // Answered already, or the command gave up waiting.
+    if (!pull) return { status: 409, body: { error: "Nothing here is waiting for those secrets any more." } }
+    const keys = secretNames(input.keys, SECRET_REQUEST_MAX_FIELDS)
+    if (!keys || keys.some((key) => !pull.keys.includes(key))) {
+      return { status: 400, body: { error: "lend_secrets takes keys: names that were asked for, each once." } }
+    }
+    try {
+      // The context is this machine's own account of the call: who kanna.sh
+      // says sent it, and the chat it named. A message sealed for another
+      // chat, or by another machine, does not open under it.
+      pull.settle(inbox.open(input, { from: caller, to: machine, chatId, keys }, pull.id))
+    } catch (error) {
+      if (!(error instanceof PeerSecretsError)) throw error
+      return { status: error.reason === "expired" ? 409 : 400, body: { error: error.message } }
+    }
+    return { status: 200, body: { taken: keys } }
+  }
+
+  /**
+   * `get_secret`: one secret of the target chat's project, sealed to a key
+   * the caller made, for `import_secret` over there. The chat is one the
+   * caller started, so what it can take is what work it sent here could have
+   * saved or read. The link chat gets a row with the name.
+   */
+  async function getSecret(caller: string, input: Record<string, unknown>, actorChatId: string, target: { id: string; projectId: string }, machine: string): Promise<Answer> {
+    const { key, sealTo } = input
+    if (typeof key !== "string" || !isSecretKey(key) || typeof sealTo !== "string") {
+      return { status: 400, body: { error: "get_secret takes key, a secret's name, and sealTo." } }
+    }
+    const saved = (await deps.secrets().list(target.projectId)).some((secret) => secret.key === key)
+    if (!saved) return { status: 400, body: { error: `No secret named ${key} is saved for that chat's project on ${machine}.` } }
+    const values = await deps.secrets().read(target.projectId, [key])
+    let sealed: ReturnType<typeof sealSecrets>
+    try {
+      sealed = sealSecrets(sealTo, { from: machine, to: caller, chatId: target.id, keys: [key] }, values)
+    } catch {
+      return { status: 400, body: { error: "sealTo is not a key to encrypt to." } }
+    }
+    // Built from the names alone, so no value can be in it.
+    const tool = normalizeToolCall({ toolName: "get_secret", toolId: `kanna-${crypto.randomUUID()}`, input: { chatId: target.id, key } })
+    await store.appendMessage(actorChatId, timestamped({ kind: "tool_call", tool }))
+    await store.appendMessage(actorChatId, timestamped({ kind: "tool_result", toolId: tool.toolId, content: { sent: [key] } }))
+    deps.push({ sidebar: true, chatIds: [actorChatId] })
+    return { status: 200, body: sealed }
+  }
+
+  const handlePeerRequest = async function handlePeerRequest(req: Request, url: URL, requestClass: CloudRequestClass): Promise<Response> {
     const identity = deps.identity()
     if (!identity || requestClass !== "proxied") return peerNotFound()
     const caller = req.headers.get(PEER_CALLER_HEADER)?.trim().toLowerCase() ?? ""
@@ -350,7 +498,7 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     if (req.headers.get("origin") !== null) return peerNotFound()
     if (req.method !== "POST" || !url.pathname.startsWith(`${CLOUD_PEER_TOOLS_PATH}/`)) return peerNotFound()
     const name = url.pathname.slice(CLOUD_PEER_TOOLS_PATH.length + 1)
-    if (name !== "get_context" && name !== "read_chat" && !WRITE_TOOLS.includes(name as WriteTool)) return peerNotFound()
+    if (name !== "get_context" && name !== "read_chat" && !WRITE_TOOLS.includes(name as WriteTool) && !SECRET_TOOLS.includes(name)) return peerNotFound()
 
     const bytes = await readCapped(req)
     if (!bytes) return peerNotFound()
@@ -369,6 +517,22 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
         machineName: deps.machineName,
         appOrigin: identity.appOrigin,
         peerApi: PEER_API_VERSION,
+      })
+    }
+
+    // The names of this machine's secrets, by project, for the main machine's
+    // `list_secrets` with `machine`. Names are what every transcript already
+    // holds; no value leaves by this.
+    if (name === "list_secrets") {
+      const { projects } = await buildSecretsList(deps.secrets(), store)
+      return json({
+        machine: identity.subdomain,
+        projects: projects.map((project) => ({
+          projectId: project.projectId,
+          title: project.title,
+          path: project.localPath,
+          secrets: project.secrets.map((secret) => ({ key: secret.key, savedAt: new Date(secret.savedAt).toISOString() })),
+        })),
       })
     }
 
@@ -410,9 +574,29 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     if (name === "send_message") {
       return respond(await once(callId, () => sendMessage(caller, input, key, actorChatId, identity.subdomain)))
     }
+    if (name === "offer_secrets") {
+      const names = secretNames(input.names, MAX_OFFERED_NAMES)
+      if (!names) return json({ error: "offer_secrets takes names: secret names, each once." }, 400)
+      offered.set(target.id, names)
+      return json({ offered: names.length })
+    }
+    if (name === "lend_secrets") return respond(lendSecrets(caller, input, target.id, identity.subdomain))
+    if (name === "get_secret") return respond(await getSecret(caller, input, actorChatId, target, identity.subdomain))
     // No key for these. A read changes nothing. A stop of a chat already
     // stopped changes nothing either, and the caller sends one once and
     // never again (`peer-turn.ts`).
-    return respond(await runTool({ name, input, actorChatId, audit: name !== "read_chat" }))
+    return respond(await runTool({
+      name,
+      input,
+      actorChatId,
+      audit: name !== "read_chat",
+      // Secrets a command in this chat, or in one under it, is waiting on:
+      // this read is how the caller hears of them.
+      ...(name === "read_chat" && pulls.has(target.id) ? {
+        extra: () => ({ secretRequests: [...pulls.get(target.id)!.values()].map(({ id, keys, key }) => ({ id, keys, key })) }),
+      } : {}),
+    }))
   }
+
+  return Object.assign(handlePeerRequest, { lender })
 }

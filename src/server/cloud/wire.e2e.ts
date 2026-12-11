@@ -13,8 +13,8 @@
  * token + permanent tunnel host) → supervisor connects + heartbeats →
  * browser fetches the app THROUGH the proxy → ws-endpoint (static tunnel WS
  * URL) → direct WebSocket → sidebar snapshot → lockdown → a dev-box boots →
- * delegation from the tunnel machine (the account's main) to the dev-box →
- * unpair (CF cleanup).
+ * delegation from the tunnel machine (the account's main) to the dev-box,
+ * secrets across the two included → unpair (CF cleanup).
  *
  * Run with `bun run test:cloud`. Requires ../kanna-site with node_modules
  * and a `bun run build` (dist/kanna_site + dist/client) plus kanna's own
@@ -40,6 +40,10 @@ import { FakeCodex } from "../__fixtures__/peer-machines"
 import { EventStore } from "../event-store"
 import { createPeerClient, NOT_MAIN_ERROR, PEER_CALL_KEY_FIELD, PeerCallError } from "../peer-client"
 import { peerKeyedId, peerLinkChatId } from "../peer-handler"
+import { parsePeerSessionToken } from "../peer-turn"
+import { runCaptured, runSecretCli } from "../secret-cli"
+import { EncryptedFileSecretStore } from "../secret-store"
+import { SecretsService } from "../secrets"
 import { startKannaServer } from "../server"
 import { createCloudApiClient } from "./api-client"
 import { createFleetCache } from "./fleet"
@@ -83,6 +87,52 @@ let devboxProjectDir = ""
 let devboxProjectId = ""
 /** The dev-box's Codex: its turns stay open, so a delegated chat starts with no CLI and no model call. */
 const devboxCodex = new FakeCodex()
+/** The tunnel machine's Codex, the same stand-in: a chat there needs a turn to call a tool from. */
+const mainCodex = new FakeCodex()
+/** The tunnel machine's store, for a project and a chat to delegate from. */
+let mainStore: EventStore | null = null
+let mainProjectDir = ""
+/**
+ * Each machine's secrets, in a file store under its data dir: the real
+ * service with no keychain of the machine running the tests in it.
+ */
+let mainSecrets: SecretsService | null = null
+let devboxSecrets: SecretsService | null = null
+
+/**
+ * Stands where E2B's ingress does, between kanna-site and the dev-box's
+ * server, and keeps every peer call that passes: the body kanna-site sent on
+ * and the answer it was given back. What the forward route carried, both ways.
+ */
+const DEVBOX_INGRESS_PORT = 4377
+const forwarded: Array<{ tool: string; request: string; answer: string }> = []
+let devboxIngress: ReturnType<typeof Bun.serve> | null = null
+
+function startDevboxIngress() {
+  devboxIngress = Bun.serve({
+    hostname: "127.0.0.1",
+    port: DEVBOX_INGRESS_PORT,
+    async fetch(req) {
+      const url = new URL(req.url)
+      const request = req.method === "GET" || req.method === "HEAD" ? "" : await req.text()
+      const response = await fetch(`http://127.0.0.1:${DEVBOX_KANNA_PORT}${url.pathname}${url.search}`, {
+        method: req.method,
+        headers: req.headers,
+        ...(request ? { body: request } : {}),
+        redirect: "manual",
+      })
+      const answer = await response.text()
+      if (url.pathname.startsWith(`${CLOUD_PEER_TOOLS_PATH}/`)) {
+        forwarded.push({ tool: url.pathname.slice(CLOUD_PEER_TOOLS_PATH.length + 1), request, answer })
+      }
+      // Sent on as read: the length and encoding are the new body's to state.
+      const headers = new Headers(response.headers)
+      headers.delete("content-encoding")
+      headers.delete("content-length")
+      return new Response(answer, { status: response.status, headers })
+    },
+  })
+}
 
 // Fake Cloudflare API: records the tunnel/DNS lifecycle calls.
 let fakeCf: ReturnType<typeof Bun.serve> | null = null
@@ -162,7 +212,7 @@ async function startHarness() {
       // Same trick for dev-boxes: instead of https://3210-<sbx>.e2b.app, the
       // proxy delivers straight to the direct-mode kanna server.
       "--e2b-api-base", `http://127.0.0.1:${fakeE2b!.port}`,
-      "--e2b-origin-override", `http://127.0.0.1:${DEVBOX_KANNA_PORT}`,
+      "--e2b-origin-override", `http://127.0.0.1:${DEVBOX_INGRESS_PORT}`,
       "--e2b-envd-origin-override", `http://127.0.0.1:${fakeE2b!.port}`,
     ],
     { cwd: SITE_ROOT, stdout: "pipe", stderr: "inherit" },
@@ -211,12 +261,14 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
   beforeAll(async () => {
     startFakeCf()
     startFakeE2b()
+    startDevboxIngress()
     const harnessPort = await startHarness()
     controlBase = `http://127.0.0.1:${harnessPort}`
 
     dataDir = await mkdtemp(path.join(tmpdir(), "kanna-wire-e2e-"))
     devboxDataDir = await mkdtemp(path.join(tmpdir(), "kanna-wire-e2e-devbox-"))
     devboxProjectDir = await mkdtemp(path.join(tmpdir(), "kanna-wire-e2e-devbox-project-"))
+    mainProjectDir = await mkdtemp(path.join(tmpdir(), "kanna-wire-e2e-main-project-"))
   }, 90_000)
 
   afterAll(async () => {
@@ -227,7 +279,8 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     harness?.kill()
     fakeCf?.stop(true)
     fakeE2b?.stop(true)
-    for (const dir of [dataDir, devboxDataDir, devboxProjectDir]) {
+    devboxIngress?.stop(true)
+    for (const dir of [dataDir, devboxDataDir, devboxProjectDir, mainProjectDir]) {
       if (dir) {
         await rm(dir, { recursive: true, force: true })
       }
@@ -294,13 +347,16 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
       },
     })
 
+    mainSecrets = new SecretsService({ dataDir, store: new EncryptedFileSecretStore(path.join(dataDir, "secrets")) })
     const server = await startKannaServer({
       dataDir,
       port: KANNA_PORT,
       strictPort: true,
       cloud: cloudRuntime,
       trustProxy: true,
+      machine: { codexManager: mainCodex as never, secrets: mainSecrets },
     })
+    mainStore = server.store
     kannaStop = server.stop
     kannaLocalUrl = `http://127.0.0.1:${server.port}`
     cloudRuntime.start({ localUrl: kannaLocalUrl })
@@ -446,6 +502,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     const seed = new EventStore(devboxDataDir)
     await seed.initialize()
     devboxProjectId = (await seed.openProject(devboxProjectDir)).id
+    devboxSecrets = new SecretsService({ dataDir: devboxDataDir, store: new EncryptedFileSecretStore(path.join(devboxDataDir, "secrets")) })
 
     devboxRuntime = createCloudRuntime(devboxIdentity, {
       apiClient: createCloudApiClient({ controlUrl: devboxIdentity.controlUrl }),
@@ -462,7 +519,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
       strictPort: true,
       cloud: devboxRuntime,
       trustProxy: true,
-      machine: { codexManager: devboxCodex as never },
+      machine: { codexManager: devboxCodex as never, secrets: devboxSecrets },
     })
     devboxStop = server.stop
     devboxRuntime.start({ localUrl: `http://127.0.0.1:${server.port}` })
@@ -758,6 +815,104 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     expect(localGet.status).toBe(404)
     expect(await localGet.text()).toBe("Not found")
   }, 30_000)
+
+  test("delegation: a chat on the dev-box uses a secret that lives on main, and main imports one the dev-box made", async () => {
+    if (!identity || !mainStore || !mainSecrets || !devboxSecrets) throw new Error("both machines must be up")
+    const STRIPE = "sk_live_wire_4f9a2c7e9b1d"
+    const TOKEN = "tok_live_wire_8c1e5f20a7"
+    forwarded.length = 0
+
+    // A chat on main, in a project that holds the secret, with a turn to call tools from.
+    const project = await mainStore.openProject(mainProjectDir)
+    await mainSecrets.set({ id: project.id, localPath: project.localPath }, "STRIPE_KEY", STRIPE)
+    const root = await mainStore.createChat(project.id)
+    const socket = new WebSocket(`ws://127.0.0.1:${KANNA_PORT}/ws`)
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => {
+        socket.send(JSON.stringify({ v: 1, type: "command", id: "send-1", command: { type: "chat.send", chatId: root.id, provider: "codex", content: "deploy to the dev-box" } }))
+        resolve()
+      })
+      socket.addEventListener("error", () => reject(new Error("websocket error")))
+    })
+    await waitFor(() => mainCodex.tools.has(root.id) && mainCodex.hasOpenTurn(root.id))
+    socket.close()
+    const mainTool = async (name: string, input: Record<string, unknown>) => {
+      const result = await mainCodex.tools.get(root.id)!.execute(name, input)
+      if (result.isError) throw new Error(`${name}: ${result.content[0]!.text}`)
+      return JSON.parse(result.content[0]!.text) as Record<string, unknown>
+    }
+
+    // Main, as the account's main machine, starts the chat on the dev-box.
+    const context = await mainTool("get_context", {})
+    expect(context.machines).toMatchObject([{ name: DEVBOX_SUBDOMAIN, kind: "e2b" }])
+    const remote = await mainTool("create_chat", {
+      message: "deploy it", title: "Wire deploy", delegator: false, machine: DEVBOX_SUBDOMAIN, projectId: devboxProjectId, provider: "codex",
+    })
+    const remoteChatId = String(remote.chatId)
+    await waitFor(() => parsePeerSessionToken(mainStore!.getChat(remoteChatId)?.sessionToken) !== null)
+    const devboxChatId = parsePeerSessionToken(mainStore.getChat(remoteChatId)!.sessionToken)!.chatId
+    await waitFor(() => devboxCodex.hasOpenTurn(devboxChatId) && devboxCodex.tools.has(devboxChatId))
+
+    /** `kanna secret`, as a command in the dev-box chat's shell runs it. */
+    const devboxSecretCli = async (argv: string[]) => {
+      const out = { code: 0, stdout: "", stderr: "", env: null as Record<string, string | undefined> | null }
+      out.code = await runSecretCli(argv, {
+        cwd: devboxProjectDir,
+        env: {},
+        stdout: (text) => { out.stdout += text },
+        stderr: (text) => { out.stderr += text },
+        service: devboxSecrets!,
+        run: async (_command, _args, env) => {
+          out.env = env
+          return 0
+        },
+        capture: runCaptured,
+        tool: (name, input) => devboxCodex.tools.get(devboxChatId)!.execute(name, input),
+      })
+      return out
+    }
+
+    // The names came with the turn. The value comes when a command needs it:
+    // the dev-box's request rides main's next read of the chat, and main
+    // answers through the forward route, sealed.
+    const listed = JSON.parse((await devboxCodex.tools.get(devboxChatId)!.execute("list_secrets", {})).content[0]!.text) as { secrets: unknown[]; fromSender?: unknown }
+    expect(listed.secrets).toEqual([])
+    expect(listed.fromSender).toEqual([{ key: "STRIPE_KEY", from: SUBDOMAIN }])
+    const used = await devboxSecretCli(["exec", "STRIPE_KEY", "--", "true"])
+    expect(used.stderr).toBe("")
+    expect(used.code).toBe(0)
+    expect(used.env).toEqual({ STRIPE_KEY: STRIPE })
+    // Used there, and saved nowhere there.
+    expect(await devboxSecrets.listAll()).toEqual([])
+
+    // The other way: the dev-box's chat saves a credential it made, and main imports it by name.
+    const captured = await devboxSecretCli(["capture", "DEPLOY_TOKEN", "--", "printf", TOKEN])
+    expect(captured.code).toBe(0)
+    expect(captured.stdout + captured.stderr).not.toContain(TOKEN)
+    const onDevbox = await mainTool("list_secrets", { machine: DEVBOX_SUBDOMAIN })
+    expect(onDevbox.projects).toMatchObject([{ projectId: devboxProjectId, secrets: [{ key: "DEPLOY_TOKEN" }] }])
+    expect(await mainTool("import_secret", { chatId: remoteChatId, key: "DEPLOY_TOKEN", as: "DEVBOX_DEPLOY_TOKEN" }))
+      .toMatchObject({ imported: "DEVBOX_DEPLOY_TOKEN", machine: DEVBOX_SUBDOMAIN })
+    expect(await mainSecrets.read(project.id, ["DEVBOX_DEPLOY_TOKEN"])).toEqual({ DEVBOX_DEPLOY_TOKEN: TOKEN })
+
+    // What kanna-site carried, both ways: the calls were made, the names were
+    // in the clear, and neither value was in any body.
+    const tools = forwarded.map((entry) => entry.tool)
+    for (const tool of ["offer_secrets", "lend_secrets", "get_secret", "list_secrets", "read_chat"]) expect(tools).toContain(tool)
+    const lent = forwarded.find((entry) => entry.tool === "lend_secrets")!
+    expect(JSON.parse(lent.request)).toMatchObject({ chatId: devboxChatId, keys: ["STRIPE_KEY"] })
+    const got = forwarded.find((entry) => entry.tool === "get_secret")!
+    expect(Object.keys(JSON.parse(got.answer) as object).sort()).toEqual(["data", "from", "iv", "key"])
+    const carried = JSON.stringify(forwarded)
+    expect(carried).toContain("STRIPE_KEY")
+    expect(carried).toContain("DEPLOY_TOKEN")
+    expect(carried).not.toContain(STRIPE)
+    expect(carried).not.toContain(TOKEN)
+
+    // Stopped from main, which stops the dev-box's chat with it, so nothing is left reading.
+    await mainTool("cancel_chat", { chatId: remoteChatId })
+    await waitFor(() => !devboxCodex.hasOpenTurn(devboxChatId))
+  }, 60_000)
 
   test("delegation: only the signed-in account chooses main, and never a dev-box", async () => {
     const list = await proxyFetch("/api/cloud/machines", { host: "kanna.sh" })

@@ -6,8 +6,8 @@ import type { HarnessTurn } from "./harness-types"
 import { AgentCoordinator } from "./agent"
 import { EventStore } from "./event-store"
 import type { KannaToolHost } from "./kanna-tools"
-import { KANNA_TOOL_DESCRIPTION_LIMIT } from "./kanna-tools"
-import { LIST_SECRETS_TOOL, REQUEST_SECRETS_TOOL } from "./kanna-secret-tools"
+import { KANNA_TOOL_DESCRIPTION_LIMIT, KANNA_TOOL_NAMES } from "./kanna-tools"
+import { IMPORT_SECRET_TOOL, LIST_SECRETS_TOOL, REQUEST_SECRETS_TOOL, SECRET_CLI_TOOLS, SECRET_TOOLS } from "./kanna-secret-tools"
 import {
   EncryptedFileSecretStore,
   KeychainSecretStore,
@@ -242,6 +242,20 @@ describe("tool descriptions", () => {
     expect(REQUEST_SECRETS_TOOL.description).toContain("never visible to you")
     expect(REQUEST_SECRETS_TOOL.description).toContain("Never try to print")
     expect(REQUEST_SECRETS_TOOL.description).toContain("short title")
+    // Saving a credential the agent made itself is said where an agent looks
+    // for how to handle one: both secret tools, and the session instructions.
+    for (const tool of [REQUEST_SECRETS_TOOL, LIST_SECRETS_TOOL]) {
+      expect(tool.description).toContain("kanna secret capture NAME -- <command that prints it>")
+      expect(tool.description).toMatch(/put it in a reply or write it to a file/)
+    }
+    expect(LIST_SECRETS_TOOL.description).toContain("name what you saved in your reply, so that chat can import it")
+    expect(IMPORT_SECRET_TOOL.description).toContain("without seeing its value")
+    expect(IMPORT_SECRET_TOOL.description).toContain("Nothing here is replaced")
+    // The calls `kanna secret` makes are no model's tools.
+    expect(SECRET_TOOLS.map((tool) => tool.name)).toEqual(["request_secrets", "list_secrets", "import_secret"])
+    expect(SECRET_CLI_TOOLS.map((tool) => tool.name)).toEqual(["borrow_secrets", "capture_secret"])
+    expect(KANNA_TOOL_NAMES).not.toContain("borrow_secrets")
+    expect(KANNA_TOOL_NAMES).not.toContain("capture_secret")
   })
 })
 

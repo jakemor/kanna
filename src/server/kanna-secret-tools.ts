@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { SECRET_KEY_MAX_LENGTH, SECRET_KEY_PATTERN, SECRET_REQUEST_MAX_FIELDS, SECRET_REQUEST_TITLE_MAX_LENGTH, type RequestSecretsInput } from "../shared/secrets"
 import type { KannaToolDefinition } from "./kanna-tools"
+import type { ChatOrchestrator } from "./orchestrator"
 import { kannaCliCommand } from "./secrets"
 
 /**
@@ -11,6 +12,13 @@ import { kannaCliCommand } from "./secrets"
  *
  * The schema stays flat, without unions, as the chat tools' do: each harness
  * converts it its own way (see `kanna-tool-adapters.ts`).
+ *
+ * A secret has two other ways in, neither through the user. An agent saves a
+ * credential it made itself with `kanna secret capture` (`secret-cli.ts`),
+ * and a chat copies one from a chat it delegated to with `import_secret`.
+ * And a chat reads through to the secrets of the chat that sent it work
+ * (`secret-chain.ts`). No tool takes a value as input or gives one back to
+ * the model: a tool's input and result are in the transcript.
  */
 
 const requestSecrets = z.strictObject({
@@ -32,7 +40,24 @@ const requestSecrets = z.strictObject({
     .describe("Every value the task needs, asked for in this one call."),
 })
 
-const listSecrets = z.strictObject({})
+const secretName = (what: string) => z.string().max(SECRET_KEY_MAX_LENGTH)
+  .regex(SECRET_KEY_PATTERN, { error: "Secret names are environment-variable names: A-Z, 0-9 and _, starting with a letter." })
+  .describe(what)
+
+const listSecrets = z.strictObject({
+  machine: z.string().optional().describe("One of the names in get_context's machines, which only the account's main machine has. Names the secrets saved on that machine, by project, instead of this chat's."),
+})
+
+const importSecret = z.strictObject({
+  chatId: z.string().describe("The chat that has the secret: a sub-chat of this one, or one below it, on this machine or another."),
+  key: secretName("The secret's name in that chat's project."),
+  as: secretName("The name to save it under here. Defaults to key. It must be free: nothing is replaced.").optional(),
+})
+
+function orchestration(context: { orchestration?: ChatOrchestrator }) {
+  if (!context.orchestration) throw new Error("The chat tools are not available in this session.")
+  return context.orchestration
+}
 
 /** How to use the given names, for the agent to copy. */
 function usage(keys: string[]) {
@@ -48,6 +73,8 @@ export const REQUEST_SECRETS_TOOL: KannaToolDefinition = {
     "The values are never visible to you. The result names the keys saved and skipped, nothing more. Use them by name as environment variables: `kanna secret exec KEY [KEY...] -- <command>` runs the command with them set (the result gives the full path to run kanna by). `kanna secret list` names the ones already saved for this project: check it, or list_secrets, before asking again.",
     "",
     "Never try to print, echo, log or copy a value into a file, the chat or a commit, and don't read one back with security or secret-tool. Pass it to the program that needs it, for example: kanna secret exec STRIPE_KEY -- sh -c 'curl -u \"$STRIPE_KEY:\" https://api.stripe.com/v1/charges'.",
+    "",
+    "A credential you create or obtain yourself (a new API key, a deploy token, a generated password) needs no form: save it at once with `kanna secret capture NAME -- <command that prints it>`, and never print it, put it in a reply or write it to a file.",
     "",
     "Give the form a short title, a few words such as \"Cloudflare API token for kanna-site\", and put why you need the values and what you'll do with them in reason. Keys are environment-variable names, such as GOOGLE_CLIENT_ID. Ask for everything a task needs in one call. Set secret: false only for a value that is not sensitive, so the user sees what they type. Set optional when the task can go on without it. A field's description is its instructions, shown in full behind an info button: where to find the value or how to create it, with links as https:// URLs. Don't write 'optional' or 'required' in it, since the form marks that from the optional flag.",
   ].join("\n"),
@@ -70,17 +97,85 @@ export const REQUEST_SECRETS_TOOL: KannaToolDefinition = {
 
 export const LIST_SECRETS_TOOL: KannaToolDefinition = {
   name: "list_secrets",
-  description: "Name the secrets saved for this chat's project, with when each was saved. Never their values: use one with `kanna secret exec KEY -- <command>` (the result gives the full path to run kanna by). Ask for a missing one with request_secrets.",
+  description: [
+    "Name the secrets this chat can use, never their values: those saved for its project, with when each was saved, and fromSender, those of the chat that sent this one its work, which it can use while its turn runs.",
+    "Use one with `kanna secret exec KEY -- <command>` (the result gives the full path to run kanna by).",
+    "When you create or obtain a credential yourself, save it right away with `kanna secret capture NAME -- <command that prints it>`: don't print it, put it in a reply or write it to a file. In a chat working for another chat, name what you saved in your reply, so that chat can import it.",
+    "Ask the user for a missing one with request_secrets. On the account's main machine, machine names the secrets on another of the user's machines instead.",
+  ].join(" "),
   schema: listSecrets,
-  execute: async (_input, context) => {
+  execute: async (input, context) => {
+    const { machine } = listSecrets.parse(input)
+    if (machine !== undefined) {
+      return { content: [{ type: "text", text: JSON.stringify(await orchestration(context).listMachineSecrets(machine)) }] }
+    }
     if (!context.secrets || !context.projectId) throw new Error("Secrets aren't available in this session.")
     const secrets = await context.secrets.list(context.projectId)
+    // What the chain above adds to this project's own: a name saved here is
+    // the one `kanna secret exec` uses, so it is not listed twice.
+    const own = new Set(secrets.map((secret) => secret.key))
+    const fromSender = ((await context.secretChain?.names(context.chatId)) ?? []).filter((name) => !own.has(name.key))
     const value = {
       secrets: secrets.map(({ key, savedAt }) => ({ key, savedAt: new Date(savedAt).toISOString() })),
-      use: usage(secrets.map((secret) => secret.key).slice(0, 3)),
+      ...(fromSender.length > 0 ? { fromSender } : {}),
+      use: usage([...secrets.map((secret) => secret.key), ...fromSender.map((name) => name.key)].slice(0, 3)),
     }
     return { content: [{ type: "text", text: JSON.stringify(value) }] }
   },
 }
 
-export const SECRET_TOOLS: readonly KannaToolDefinition[] = [REQUEST_SECRETS_TOOL, LIST_SECRETS_TOOL]
+export const IMPORT_SECRET_TOOL: KannaToolDefinition = {
+  name: "import_secret",
+  description: "Copy a secret from a chat you handed work to into this chat's project, under a name you choose, without seeing its value. For a credential that chat created and saved (it names it in its reply; list_secrets with machine shows another machine's). The chat is a sub-chat of this one, or one below it, on this machine or another. Nothing here is replaced: if the name is taken, pass another in as. Then use it with `kanna secret exec`.",
+  schema: importSecret,
+  execute: async (input, context) => {
+    const imported = await orchestration(context).importSecret(context.chatId, importSecret.parse(input))
+    return { content: [{ type: "text", text: JSON.stringify({ ...imported, use: usage([imported.imported]) }) }], transcriptContent: imported }
+  },
+}
+
+export const SECRET_TOOLS: readonly KannaToolDefinition[] = [REQUEST_SECRETS_TOOL, LIST_SECRETS_TOOL, IMPORT_SECRET_TOOL]
+
+const borrowSecrets = z.strictObject({ keys: z.array(secretName("A secret's name.")).min(1).max(SECRET_REQUEST_MAX_FIELDS) })
+const captureSecret = z.strictObject({ key: secretName("The name to save under."), replace: z.boolean().optional() })
+
+/**
+ * What `kanna secret` asks of the server from a chat's shell (`secret-cli.ts`),
+ * through the chat's tool gateway like any Kanna tool, so each call is the
+ * chat's own, works only while its turn runs, and leaves a row in its
+ * transcript. They are not tools a model is given: one answers with values,
+ * which go to the command `kanna secret exec` runs and to nothing else.
+ */
+export const SECRET_CLI_TOOLS: readonly KannaToolDefinition[] = [
+  {
+    name: "borrow_secrets",
+    description: "For kanna secret exec: the values of secrets this chat's own project does not have, from the chat that sent it work.",
+    schema: borrowSecrets,
+    execute: async (input, context) => {
+      if (!context.secretChain) throw new Error("Secrets aren't available in this session.")
+      const { values, from, missing, asked } = await context.secretChain.borrow(context.chatId, borrowSecrets.parse(input).keys)
+      return {
+        content: [{ type: "text", text: JSON.stringify({ values, missing, asked }) }],
+        // The row is the record of the borrowing: which names, and from where.
+        transcriptContent: { borrowed: from, ...(missing.length > 0 ? { missing } : {}) },
+      }
+    },
+  },
+  {
+    name: "capture_secret",
+    description: "For kanna secret capture: checks the name is free in this chat's project and says where to save. The value never comes here.",
+    schema: captureSecret,
+    execute: async (input, context) => {
+      if (!context.secrets || !context.projectId) throw new Error("Secrets aren't available in this session.")
+      const { key, replace } = captureSecret.parse(input)
+      const taken = (await context.secrets.list(context.projectId)).some((secret) => secret.key === key)
+      if (taken && !replace) {
+        throw new Error(`${key} is already saved for this project, and nothing was run. Save under another name, or pass --replace if you mean to replace it, as when rotating a credential you made.`)
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify({ projectId: context.projectId, localPath: context.cwd, chatId: context.chatId }) }],
+        transcriptContent: { key, ...(taken ? { replaces: true } : {}) },
+      }
+    },
+  },
+]

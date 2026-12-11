@@ -38,6 +38,7 @@ import { LOG_PREFIX } from "../shared/branding"
 import { KannaToolRuntime, KannaToolEventFilter, type KannaToolHost } from "./kanna-tools"
 import type { KannaToolGateway } from "./kanna-tool-gateway"
 import { SecretsService } from "./secrets"
+import { SecretChain } from "./secret-chain"
 import type { ChatOrchestrator } from "./orchestrator"
 import { createClaudeKannaTools } from "./kanna-tool-adapters"
 import { buildPromptRefusal } from "./agent-to-agent"
@@ -413,7 +414,7 @@ export interface AgentCoordinatorArgs {
    * Reaches the account's other machines, for the turns of chats that run on
    * one (`peer-turn.ts`). Without it such a chat's turn fails with a reason.
    */
-  peer?: Pick<PeerClient, "callPeer">
+  peer?: Pick<PeerClient, "callPeer" | "self">
   /** How often a peer turn reads the worker's chat. Tests shorten it. */
   peerPollMs?: number
   /**
@@ -1313,7 +1314,7 @@ export class AgentCoordinator {
   private readonly checkSessionArtifactFn: NonNullable<AgentCoordinatorArgs["checkSessionArtifact"]>
   private readonly disablePreconfiguredMcp: () => boolean
   private readonly toolGateway: KannaToolGateway | null
-  private readonly peer: Pick<PeerClient, "callPeer"> | null
+  private readonly peer: Pick<PeerClient, "callPeer" | "self"> | null
   private readonly peerPollMs: number | undefined
   private secretsService: SecretsService | null
   private reportBackgroundError: ((message: string) => void) | null = null
@@ -1328,6 +1329,12 @@ export class AgentCoordinator {
   private claudeModelsReadAt = 0
   private readonly probeClaudeModelsFn: (cwd: string) => Promise<ClaudeSdkModelInfo[]>
   readonly activeTurns = new Map<string, ActiveTurn>()
+  /** Whose secrets a chat may use beyond its own project's. See `secret-chain.ts`. */
+  readonly secretChain = new SecretChain({
+    store: { getChat: (chatId) => this.store.getChat(chatId), getClientTranscript: (chatId, from) => this.store.getClientTranscript(chatId, from), getTranscriptLength: (chatId) => this.store.getTranscriptLength(chatId) },
+    secrets: () => this.secrets,
+    liveTurn: (chatId) => this.activeTurns.get(chatId) ?? null,
+  })
   readonly drainingStreams = new Map<string, { turn: HarnessTurn }>()
   /**
    * Delegated work per chat, keyed by the provider's agent id: a log that
@@ -2652,6 +2659,7 @@ export class AgentCoordinator {
             this.emitStateChange(args.chatId)
           },
           requestInput: (request, callSignal) => this.requestToolInput(args.chatId, request, callSignal),
+          secretChain: this.secretChain,
           orchestration: this.orchestration ?? undefined,
           projectId: project.id,
           secrets: this.secrets,
@@ -2961,6 +2969,11 @@ export class AgentCoordinator {
       }))
     }
     await this.store.recordTurnStarted(args.chatId, remote.model ?? args.model)
+    // What the worker's chat may use of this side's secrets: this chat's
+    // project and its sender's (`secret-chain.ts`). Read after the prompt
+    // is in, which is what says who the sender is. A failure here must not
+    // cost the turn: the chat then sees no names, and can still ask.
+    const offered = await this.secretChain.names(args.chatId, true).then((names) => names.map((name) => name.key), () => [])
     const turn = startPeerTurn({
       provider: args.provider,
       remote,
@@ -2973,6 +2986,9 @@ export class AgentCoordinator {
       resumed: !args.appendUserPrompt,
       callPeer: this.peer.callPeer,
       pollMs: this.peerPollMs,
+      self: this.peer.self() ?? undefined,
+      lend: (keys) => this.secretChain.lend(args.chatId, keys),
+      offered,
     })
     const active: ActiveTurn = {
       chatId: args.chatId,

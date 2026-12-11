@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { fakeControlPlane, startMachine, until, type FakeControlPlane, type TestMachine } from "./__fixtures__/peer-machines"
 import { KannaToolRuntime } from "./kanna-tools"
 import { NOT_MAIN_ERROR } from "./peer-client"
@@ -513,5 +517,341 @@ describe("when the worker or the account changes under it", () => {
     await worker.commands.delete(peerLinkChatId("main-mac", 0))
     await until(() => main.orchestrator.readChat({ chatId }).chat.status === "failed", "the turn ending")
     expect(String((main.entries(chatId).at(-1) as { result: string }).result)).toContain("the chat there is gone")
+  })
+})
+
+describe("secrets across machines", () => {
+  const STRIPE = "sk_live_4f9a2c7e9b1d"
+  const TOKEN = "tok_live_8c1e5f20a7"
+
+  type Project = TestMachine["project"]
+
+  function save(machine: TestMachine, project: Project, key: string, value: string) {
+    return machine.secrets.set({ id: project.id, localPath: project.localPath }, key, value)
+  }
+
+  async function secondProject(machine: TestMachine) {
+    const dir = await mkdtemp(path.join(tmpdir(), "kanna-peer-second-project-"))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    return machine.store.openProject(dir)
+  }
+
+  async function tool(machine: TestMachine, chatId: string, name: string, input: Record<string, unknown> = {}) {
+    await until(() => machine.codex.tools.has(chatId), "the chat's tools")
+    const result = await machine.codex.tools.get(chatId)!.execute(name, input)
+    const text = result.content[0]!.text
+    return { isError: Boolean(result.isError), text, value: result.isError ? null : JSON.parse(text) as Record<string, unknown> }
+  }
+
+  function toolRows(machine: TestMachine, chatId: string, name: string) {
+    const rows = machine.entries(chatId)
+    const calls = rows.filter((entry) => entry.kind === "tool_call" && entry.tool.toolName === name)
+    const ids = new Set(calls.map((entry) => entry.kind === "tool_call" ? entry.tool.toolId : ""))
+    return rows.filter((entry) => calls.includes(entry) || (entry.kind === "tool_result" && ids.has(entry.toolId)))
+  }
+
+  /** Everything kanna.sh forwarded, both ways, and every transcript on both machines, as text. */
+  function everythingWritten(setup: { plane: FakeControlPlane; main: TestMachine; worker: TestMachine }) {
+    const transcripts = (machine: TestMachine) => [...machine.store.state.chatsById.keys()].map((chatId) => machine.entries(chatId))
+    return JSON.stringify([setup.plane.forwards, transcripts(setup.main), transcripts(setup.worker)])
+  }
+
+  async function accountWith(workerOptions: Parameters<typeof startMachine>[2]) {
+    const plane = fakeControlPlane()
+    const main = await startMachine(plane, "main-mac")
+    const worker = await startMachine(plane, "studio", workerOptions)
+    cleanups.push(main.cleanup, worker.cleanup)
+    plane.main = "main-mac"
+    return { plane, main, worker }
+  }
+
+  test("a chat on the worker runs a command with a secret that lives on main, and it is saved nowhere on the worker", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    const { chatId, workerChatId } = await delegated(setup)
+
+    const ran = await worker.secretCli(workerChatId, ["exec", "STRIPE_KEY", "--", "true"])
+    expect(ran.code).toBe(0)
+    expect(ran.env).toEqual({ STRIPE_KEY: STRIPE })
+    expect(ran.stdout + ran.stderr).not.toContain(STRIPE)
+
+    // One answer from main, sealed: the names in the clear, the value not.
+    const lent = plane.forwardsOf("lend_secrets")
+    expect(lent).toHaveLength(1)
+    expect(lent[0]).toMatchObject({ caller: "main-mac", target: "studio", status: 200, body: { chatId: workerChatId, keys: ["STRIPE_KEY"] } })
+    expect(Object.keys(lent[0]!.body as object).sort()).toEqual(["chatId", "data", "from", "iv", "key", "keys", "request"])
+    // The request came to main in an answer to its own read of the chat.
+    const asked = plane.forwardsOf("read_chat").filter((entry) => entry.answer.includes("secretRequests"))
+    expect(asked.length).toBeGreaterThan(0)
+    expect(JSON.parse(asked[0]!.answer).secretRequests).toMatchObject([{ keys: ["STRIPE_KEY"] }])
+
+    // Never written on the worker: not its store, not its disk, not a transcript.
+    expect(await worker.secrets.listAll()).toEqual([])
+    expect(existsSync(path.join(worker.dataDir, "secrets"))).toBe(false)
+    expect(existsSync(path.join(worker.dataDir, "secrets.json"))).toBe(false)
+    expect(everythingWritten(setup)).not.toContain(STRIPE)
+    expect(everythingWritten(setup)).toContain("STRIPE_KEY")
+
+    // Main's record of the pull, in the chat that stands for the worker's there: the name and the time.
+    await until(() => toolRows(main, chatId, "lend_secrets").length === 2, "main's record of the pull")
+    const record = toolRows(main, chatId, "lend_secrets")
+    expect(record).toMatchObject([
+      { kind: "tool_call", tool: { toolName: "lend_secrets", rawInput: { machine: "studio", keys: ["STRIPE_KEY"] } } },
+      { kind: "tool_result", content: { lent: ["STRIPE_KEY"], missing: [] } },
+    ])
+    expect(record[0]!.createdAt).toBeGreaterThan(Date.now() - 60_000)
+    // And the worker's, in the chat that used it.
+    expect(toolRows(worker, workerChatId, "borrow_secrets")).toMatchObject([
+      { kind: "tool_call", tool: { rawInput: { keys: ["STRIPE_KEY"] } } },
+      { kind: "tool_result", content: { borrowed: { STRIPE_KEY: "main-mac" } } },
+    ])
+  })
+
+  test("list_secrets there names main's secrets as main's, from what main said when the turn started", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    await save(main, main.project, "DB_URL", "postgres://main")
+    await save(worker, worker.project, "DB_URL", "postgres://worker")
+    const { workerChatId } = await delegated(setup)
+    await until(() => plane.forwardsOf("offer_secrets").length === 1, "the names offered")
+    expect(plane.forwardsOf("offer_secrets")[0]!.body).toEqual({ chatId: workerChatId, names: ["DB_URL", "STRIPE_KEY"] })
+
+    const listed = (await tool(worker, workerChatId, "list_secrets")).value!
+    expect((listed.secrets as Array<{ key: string }>).map((secret) => secret.key)).toEqual(["DB_URL"])
+    expect(listed.fromSender).toEqual([{ key: "STRIPE_KEY", from: "main-mac" }])
+    expect((await worker.secretCli(workerChatId, ["list"])).stdout).toContain("STRIPE_KEY\tfrom main-mac\n")
+    // Listing asked main for nothing.
+    expect(plane.forwardsOf("lend_secrets")).toEqual([])
+    // Its own DB_URL is the one a command gets.
+    expect((await worker.secretCli(workerChatId, ["exec", "DB_URL", "--", "true"])).env).toEqual({ DB_URL: "postgres://worker" })
+    expect(plane.forwardsOf("lend_secrets")).toEqual([])
+  })
+
+  test("the value is held for the turn: a second command does not ask again, and the next turn does", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    const { root, chatId, workerChatId } = await delegated(setup)
+
+    expect((await worker.secretCli(workerChatId, ["exec", "STRIPE_KEY", "--", "true"])).env).toEqual({ STRIPE_KEY: STRIPE })
+    expect((await worker.secretCli(workerChatId, ["exec", "STRIPE_KEY", "--", "true"])).env).toEqual({ STRIPE_KEY: STRIPE })
+    expect(plane.forwardsOf("lend_secrets")).toHaveLength(1)
+
+    // The turn ends, and what it held goes with it.
+    worker.codex.finish(workerChatId, "Build fixed.")
+    await until(() => main.orchestrator.readChat({ chatId }).chat.status === "completed", "the first turn settling")
+    await main.orchestrator.sendMessage(root, { chatId, message: "now deploy", title: "Fix the build", delivery: "queue" })
+    await until(() => worker.codex.turnsFor(workerChatId).length === 2, "the worker's second turn")
+    expect((await worker.secretCli(workerChatId, ["exec", "STRIPE_KEY", "--", "true"])).env).toEqual({ STRIPE_KEY: STRIPE })
+    expect(plane.forwardsOf("lend_secrets")).toHaveLength(2)
+    expect(await worker.secrets.listAll()).toEqual([])
+  })
+
+  test("only the sender's project on main: a secret in another project there is not sent", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    await save(main, await secondProject(main), "OTHER_PROJECT_KEY", "not-for-the-worker")
+    const { chatId, workerChatId } = await delegated(setup)
+
+    const ran = await worker.secretCli(workerChatId, ["exec", "OTHER_PROJECT_KEY", "--", "true"])
+    expect(ran.code).toBe(1)
+    expect(ran.env).toBeNull()
+    expect(ran.stderr).toBe("kanna secret: No secret named OTHER_PROJECT_KEY in this project, or in the secrets of main-mac. Name it in your reply: the chat that sent this work can ask the user for it.\n")
+    // Main answered at once that it has none, so nothing waited out a timeout.
+    expect(plane.forwardsOf("lend_secrets")).toMatchObject([{ status: 200, body: { keys: [] } }])
+    // The row's result is written once the worker has taken the answer, a moment after the command there returns.
+    await until(() => toolRows(main, chatId, "lend_secrets").length === 2, "main's record of the pull")
+    expect(toolRows(main, chatId, "lend_secrets").at(-1)).toMatchObject({ content: { lent: [], missing: ["OTHER_PROJECT_KEY"] } })
+    expect(everythingWritten(setup)).not.toContain("not-for-the-worker")
+    expect((await tool(worker, workerChatId, "list_secrets")).value!.fromSender).toEqual([{ key: "STRIPE_KEY", from: "main-mac" }])
+  })
+
+  test("when main is not running the chat's turn, the command fails with the reason and does not hang", async () => {
+    const setup = await accountWith({ pullTimeoutMs: 150 })
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    const { chatId, workerChatId } = await delegated(setup)
+    // Main stops reading the chat, as when it restarts or its turn there is over. The worker's chat runs on.
+    await main.agent.cancel(chatId, { hideInterrupted: true })
+    expect(worker.codex.hasOpenTurn(workerChatId)).toBe(true)
+
+    const started = Date.now()
+    const ran = await worker.secretCli(workerChatId, ["exec", "STRIPE_KEY", "--", "true"])
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(ran.code).toBe(1)
+    expect(ran.env).toBeNull()
+    expect(ran.stderr).toContain("main-mac did not send STRIPE_KEY within")
+    expect(ran.stderr).toContain("It lends a secret only while it is running this chat's turn there, and only when it can reach this machine.")
+    expect(plane.forwardsOf("lend_secrets")).toEqual([])
+    // The request is not left for a later turn to answer.
+    await main.orchestrator.sendMessage(await main.userChat("another chat"), { chatId, message: "carry on", title: "Fix the build", delivery: "queue" })
+    await until(() => worker.codex.turnsFor(workerChatId).length === 2 || worker.store.getQueuedMessages(workerChatId).length === 1, "the follow-up arriving")
+    await Bun.sleep(30)
+    expect(plane.forwardsOf("lend_secrets")).toEqual([])
+  })
+
+  test("a turn the user starts by typing in the chat on main lends that chat's own project", async () => {
+    const setup = await account()
+    const { main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    const { chatId, workerChatId } = await delegated(setup)
+    worker.codex.finish(workerChatId, "Build fixed.")
+    await until(() => main.orchestrator.readChat({ chatId }).chat.status === "completed", "the first turn settling")
+
+    await main.agent.send({ type: "chat.send", chatId, provider: "codex", content: "now run the tests" })
+    await until(() => worker.codex.turnsFor(workerChatId).length === 2, "the worker's second turn")
+    expect((await worker.secretCli(workerChatId, ["exec", "STRIPE_KEY", "--", "true"])).env).toEqual({ STRIPE_KEY: STRIPE })
+  })
+
+  test("a sub-chat the delegated chat starts on the worker asks up the same chain: its sender there, then main", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    await save(worker, worker.project, "WORKER_KEY", "saved-on-the-worker")
+    const { chatId, workerChatId } = await delegated(setup)
+    const second = await secondProject(worker)
+    const helper = await worker.orchestrator.createChat(workerChatId, { message: "a part of it", title: "Helper", delegator: false, projectId: second.id })
+    await until(() => worker.codex.hasOpenTurn(helper.chatId), "the helper's turn")
+    // The delegated chat has handed off and waits; main still runs its turn for it.
+    worker.codex.finish(workerChatId, "Handed off.")
+    await until(() => !worker.agent.activeTurns.has(workerChatId), "the delegated chat's turn ending")
+
+    const ran = await worker.secretCli(helper.chatId, ["exec", "WORKER_KEY", "STRIPE_KEY", "--", "true"], second.localPath)
+    expect(ran.code).toBe(0)
+    expect(ran.env).toEqual({ WORKER_KEY: "saved-on-the-worker", STRIPE_KEY: STRIPE })
+    // Main was asked only for what the worker's own chain did not have, for the chat it started.
+    expect(plane.forwardsOf("lend_secrets")).toMatchObject([{ body: { chatId: workerChatId, keys: ["STRIPE_KEY"] } }])
+    expect(toolRows(main, chatId, "lend_secrets")[0]).toMatchObject({ tool: { rawInput: { keys: ["STRIPE_KEY"] } } })
+    expect((await tool(worker, helper.chatId, "list_secrets")).value!.fromSender).toEqual([
+      { key: "WORKER_KEY", from: 'chat "Fix the build"' },
+      { key: "STRIPE_KEY", from: "main-mac" },
+    ])
+    expect(everythingWritten(setup)).not.toContain(STRIPE)
+  })
+
+  test("a chat the worker's own user drives borrows nothing from main", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    await delegated(setup)
+    const own = await worker.userChat("the worker user's own work")
+    const ran = await worker.secretCli(own, ["exec", "STRIPE_KEY", "--", "true"])
+    expect(ran.code).toBe(1)
+    expect(plane.forwardsOf("lend_secrets")).toEqual([])
+    expect(plane.forwardsOf("read_chat").some((entry) => entry.answer.includes("secretRequests"))).toBe(false)
+  })
+
+  test("a worker from before this still runs the chat, with nothing offered or lent, and says so when asked", async () => {
+    const setup = await accountWith({ withoutSecretTools: true })
+    const { plane, main, worker } = setup
+    await save(main, main.project, "STRIPE_KEY", STRIPE)
+    await save(worker, worker.project, "DEPLOY_TOKEN", TOKEN)
+    const { root, chatId, workerChatId } = await delegated(setup)
+    // The offer got the 404 of a path that is not served, and the turn went on.
+    await until(() => plane.forwardsOf("offer_secrets").length === 1, "the offer")
+    expect(plane.forwardsOf("offer_secrets")).toMatchObject([{ status: 404 }])
+    worker.codex.say(workerChatId, "Working.")
+    await until(() => main.texts(chatId).includes("Working."), "the reply mirrored")
+
+    const listed = await tool(main, root, "list_secrets", { machine: "studio" })
+    expect(listed.isError).toBe(true)
+    expect(listed.text).toBe("studio runs a Kanna from before its secrets could be listed from another machine. Update Kanna on studio.")
+    const imported = await tool(main, root, "import_secret", { chatId, key: "DEPLOY_TOKEN" })
+    expect(imported.isError).toBe(true)
+    expect(imported.text).toBe("studio has no such chat any more, or runs a Kanna from before a secret could be imported from it.")
+    expect(await main.secrets.list(main.project.id)).toMatchObject([{ key: "STRIPE_KEY" }])
+  })
+
+  test("main lists another machine's secrets by name and project, and only main can", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(worker, worker.project, "DEPLOY_TOKEN", TOKEN)
+    const { root, workerChatId } = await delegated(setup)
+
+    const listed = await tool(main, root, "list_secrets", { machine: "studio" })
+    expect(listed.value).toMatchObject({
+      machine: "studio",
+      projects: [{ projectId: worker.project.id, path: worker.project.localPath, secrets: [{ key: "DEPLOY_TOKEN" }] }],
+    })
+    expect(listed.text).not.toContain(TOKEN)
+    expect(plane.forwardsOf("list_secrets")[0]!.answer).not.toContain(TOKEN)
+
+    const notMain = await tool(worker, workerChatId, "list_secrets", { machine: "main-mac" })
+    expect(notMain.isError).toBe(true)
+    expect(notMain.text).toBe(NOT_MAIN_ERROR)
+    expect((await tool(main, root, "list_secrets", { machine: "nowhere" })).text).toContain("is not a machine this one can delegate to")
+  })
+
+  test("main imports a secret the worker's chat captured, sealed to a key main made, with no turn running there", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { root, chatId, workerChatId } = await delegated(setup)
+    expect((await worker.secretCli(workerChatId, ["capture", "DEPLOY_TOKEN", "--", "printf", TOKEN])).code).toBe(0)
+    worker.codex.finish(workerChatId, "Saved DEPLOY_TOKEN.")
+    await until(() => main.orchestrator.readChat({ chatId }).chat.status === "completed", "the turn settling")
+    expect(main.agent.activeTurns.has(chatId)).toBe(false)
+
+    const imported = await tool(main, root, "import_secret", { chatId, key: "DEPLOY_TOKEN", as: "STUDIO_DEPLOY_TOKEN" })
+    expect(imported.isError).toBe(false)
+    expect(imported.value).toMatchObject({ imported: "STUDIO_DEPLOY_TOKEN", key: "DEPLOY_TOKEN", fromChatId: chatId, machine: "studio" })
+    expect(await main.secrets.read(main.project.id, ["STUDIO_DEPLOY_TOKEN"])).toEqual({ STUDIO_DEPLOY_TOKEN: TOKEN })
+    expect((await main.secretCli(root, ["exec", "STUDIO_DEPLOY_TOKEN", "--", "true"])).env).toEqual({ STUDIO_DEPLOY_TOKEN: TOKEN })
+
+    // What kanna.sh saw: the name going out, and bytes it cannot read coming back.
+    const sent = plane.forwardsOf("get_secret")
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ caller: "main-mac", target: "studio", status: 200, body: { chatId: workerChatId, key: "DEPLOY_TOKEN" } })
+    expect(Object.keys(sent[0]!.body as object).sort()).toEqual(["chatId", "key", "sealTo"])
+    expect(Object.keys(JSON.parse(sent[0]!.answer) as object).sort()).toEqual(["data", "from", "iv", "key"])
+    expect(everythingWritten(setup)).not.toContain(TOKEN)
+    // The worker's record, in the link chat: which chat, which name.
+    expect(toolRows(worker, peerLinkChatId("main-mac", 0), "get_secret")).toMatchObject([
+      { kind: "tool_call", tool: { rawInput: { chatId: workerChatId, key: "DEPLOY_TOKEN" } } },
+      { kind: "tool_result", content: { sent: ["DEPLOY_TOKEN"] } },
+    ])
+  })
+
+  test("a chat above the one that started it imports too, and a chat outside the tree does not", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(worker, worker.project, "DEPLOY_TOKEN", TOKEN)
+    const root = await main.userChat()
+    const middle = await main.orchestrator.createChat(root, { message: "coordinate the deploy", title: "Deploy", delegator: false })
+    const remote = await main.orchestrator.createChat(middle.chatId, {
+      message: "deploy it", title: "Deploy on studio", delegator: false, machine: "studio", projectId: worker.project.id, provider: "codex",
+    })
+    await until(() => parsePeerSessionToken(main.store.getChat(remote.chatId)?.sessionToken) !== null, "the worker's chat id")
+
+    const stranger = await main.userChat("something else")
+    const refused = await tool(main, stranger, "import_secret", { chatId: remote.chatId, key: "DEPLOY_TOKEN" })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain("is not under this chat")
+    expect(plane.forwardsOf("get_secret")).toEqual([])
+
+    expect((await tool(main, root, "import_secret", { chatId: remote.chatId, key: "DEPLOY_TOKEN" })).isError).toBe(false)
+    expect(await main.secrets.read(main.project.id, ["DEPLOY_TOKEN"])).toEqual({ DEPLOY_TOKEN: TOKEN })
+  })
+
+  test("an import never replaces what main has, and says when the worker has no such secret", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    await save(main, main.project, "DEPLOY_TOKEN", "the-one-main-relies-on")
+    await save(worker, worker.project, "DEPLOY_TOKEN", "what-the-worker-wants-used")
+    const { root, chatId } = await delegated(setup)
+
+    const refused = await tool(main, root, "import_secret", { chatId, key: "DEPLOY_TOKEN" })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toBe("DEPLOY_TOKEN is already saved for this project, and import_secret replaces nothing. Pass as with another name.")
+    // Refused here, before the worker was asked for anything.
+    expect(plane.forwardsOf("get_secret")).toEqual([])
+    expect(await main.secrets.read(main.project.id, ["DEPLOY_TOKEN"])).toEqual({ DEPLOY_TOKEN: "the-one-main-relies-on" })
+
+    const missing = await tool(main, root, "import_secret", { chatId, key: "NOT_SAVED" })
+    expect(missing.isError).toBe(true)
+    expect(missing.text).toBe("No secret named NOT_SAVED is saved for that chat's project on studio.")
+    expect((await main.secrets.list(main.project.id)).map((secret) => secret.key)).toEqual(["DEPLOY_TOKEN"])
   })
 })

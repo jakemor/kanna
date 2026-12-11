@@ -171,7 +171,7 @@ export interface StartKannaServerOptions {
    * Pi's picker from the file, all into the process-wide provider catalog, so
    * tests pass stand-ins (`__fixtures__/test-server.ts`).
    */
-  machine?: Pick<AgentCoordinatorArgs, "codexManager" | "cursorManager" | "grokManager" | "antigravityManager" | "piManager" | "startClaudeSession" | "probeClaudeModels"> & {
+  machine?: Pick<AgentCoordinatorArgs, "codexManager" | "cursorManager" | "grokManager" | "antigravityManager" | "piManager" | "startClaudeSession" | "probeClaudeModels" | "secrets"> & {
     inheritShellPath?: () => Promise<void>
     llmProviderFile?: string
     /** Defaults to `<data root>/allowed-hosts`. */
@@ -350,6 +350,7 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
     piManager: machine.piManager,
     startClaudeSession: machine.startClaudeSession,
     probeClaudeModels: machine.probeClaudeModels,
+    secrets: machine.secrets,
     disablePreconfiguredMcp: () => appSettings.getSnapshot().disablePreconfiguredMcp === true,
     onStateChange: (chatId?: string, options?: { immediate?: boolean }) => {
       if (chatId) {
@@ -382,6 +383,7 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
     },
     onError: (message) => console.warn(`${LOG_PREFIX} ${message}`),
     peer,
+    secrets: () => agent.secrets,
   })
   // The other end of delegation: the chat tools this machine runs for the
   // account's main one.
@@ -394,7 +396,11 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
     push: (change) => {
       void router.broadcastChatChange(change)
     },
+    secrets: () => agent.secrets,
   })
+  // A chat another machine started here can use that machine's secrets for
+  // its sender: the handler is how one is asked for (`secret-chain.ts`).
+  agent.secretChain.remote = handlePeerRequest.lender
   agent.orchestration = orchestrator
   agent.onChatSettled = (chatId) => orchestrator.handleChatSettled(chatId)
   agent.onChatStopped = (chatId) => orchestrator.handleChatStopped(chatId)

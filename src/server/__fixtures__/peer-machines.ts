@@ -22,7 +22,10 @@ import type { HarnessEvent, HarnessTurn } from "../harness-types"
 import type { KannaToolHost } from "../kanna-tools"
 import { ChatOrchestrator } from "../orchestrator"
 import { createPeerClient } from "../peer-client"
-import { createPeerHandler } from "../peer-handler"
+import { createPeerHandler, peerNotFound } from "../peer-handler"
+import { runCaptured, runSecretCli } from "../secret-cli"
+import { EncryptedFileSecretStore } from "../secret-store"
+import { SecretsService } from "../secrets"
 import { timestamped } from "../transcript"
 
 /**
@@ -138,7 +141,8 @@ interface PlaneMachine {
 
 export function fakeControlPlane() {
   const machines = new Map<string, PlaneMachine>()
-  const forwards: Array<{ caller: string; target: string; tool: string; body: unknown; status: number }> = []
+  /** Every call forwarded: what went to the target and, as text, what came back. All kanna.sh would see. */
+  const forwards: Array<{ caller: string; target: string; tool: string; body: unknown; status: number; answer: string }> = []
   const plane = {
     /** The account's main machine. Null when none is chosen. */
     main: null as string | null,
@@ -183,8 +187,8 @@ export function fakeControlPlane() {
       if (!match) return Response.json({ error: "Not found" }, { status: 404 })
       const [, targetName, tool] = match as unknown as [string, string, string]
       const body = init?.body ? JSON.parse(String(init.body)) as unknown : {}
-      const record = (response: Response) => {
-        forwards.push({ caller: caller.identity.subdomain, target: targetName, tool, body, status: response.status })
+      const record = async (response: Response) => {
+        forwards.push({ caller: caller.identity.subdomain, target: targetName, tool, body, status: response.status, answer: await response.clone().text() })
         return response
       }
       if (plane.main !== caller.identity.subdomain) {
@@ -236,6 +240,10 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
   /** An existing data dir, to boot a second process on the first one's store. */
   dataDir?: string
   projectDir?: string
+  /** Kanna 0.92.0: it takes work from another machine and knows nothing of secrets across machines. */
+  withoutSecretTools?: boolean
+  /** How long a chat here waits for another machine to send a secret. Short, for the tests that let it run out. */
+  pullTimeoutMs?: number
 }) {
   const dataDir = options?.dataDir ?? await mkdtemp(path.join(tmpdir(), `kanna-peer-${subdomain}-data-`))
   const projectDir = options?.projectDir ?? await mkdtemp(path.join(tmpdir(), `kanna-peer-${subdomain}-project-`))
@@ -255,6 +263,9 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
     return chat
   }
   const codex = new FakeCodex()
+  // The file store, in the data dir: the real code with no keychain of this
+  // machine's in it, and what a second boot on the same dir reads back.
+  const secrets = new SecretsService({ dataDir, store: new EncryptedFileSecretStore(path.join(dataDir, "secrets")) })
   const fleet = createFleetCache({ fetchImpl: plane.fetchImpl })
   const peer = createPeerClient({ identity: () => identity, fleet, fetchImpl: plane.fetchImpl })
   const agent = new AgentCoordinator({
@@ -264,6 +275,7 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
     generateTitle: async () => ({ title: null, usedFallback: true, failureMessage: null }),
     peer,
     peerPollMs: 5,
+    secrets,
   })
   const pushes: ChatChange[] = []
   const commands = createChatCommands({ store, agent, analytics: NoopAnalyticsReporter })
@@ -273,19 +285,26 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
     commands,
     push: (change) => { pushes.push(change) },
     peer,
+    secrets: () => secrets,
   })
   agent.orchestration = orchestrator
   agent.onChatSettled = (chatId) => orchestrator.handleChatSettled(chatId)
   agent.onChatStopped = (chatId) => orchestrator.handleChatStopped(chatId)
   store.onTurnStarted = (chatId) => orchestrator.handleTurnStarted(chatId)
-  const handle = createPeerHandler({
+  const serve = createPeerHandler({
     store,
     orchestrator,
     commands,
     identity: () => identity,
     machineName: `${subdomain} (name)`,
     push: (change) => { pushes.push(change) },
+    secrets: () => secrets,
+    pullTimeoutMs: options?.pullTimeoutMs,
   })
+  const handle: (...args: Parameters<typeof serve>) => Promise<Response> = options?.withoutSecretTools
+    ? async (req, url, requestClass) => /\/(offer_secrets|lend_secrets|get_secret|list_secrets)$/.test(url.pathname) ? peerNotFound() : serve(req, url, requestClass)
+    : serve
+  if (!options?.withoutSecretTools) agent.secretChain.remote = serve.lender
   plane.machines.set(subdomain, {
     identity,
     kind: options?.kind ?? "local",
@@ -315,9 +334,35 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
     agent,
     orchestrator,
     commands,
+    secrets,
     fleet,
     peer,
     handle,
+    /** The handler's part in the secret chain, as `server.ts` wires it. */
+    lender: serve.lender,
+    /**
+     * `kanna secret ...` as a command in the chat's shell would run it: in
+     * the project's folder (or `cwd`), reaching the chat's tools through its
+     * gateway, and this machine's own store. `chatId` null is a shell that
+     * is no chat's. `env` is what `exec` handed the command it ran.
+     */
+    async secretCli(chatId: string | null, argv: string[], cwd = project.localPath) {
+      const out = { code: 0, stdout: "", stderr: "", env: null as Record<string, string | undefined> | null }
+      out.code = await runSecretCli(argv, {
+        cwd,
+        env: {},
+        stdout: (text) => { out.stdout += text },
+        stderr: (text) => { out.stderr += text },
+        service: secrets,
+        run: async (_command, _args, env) => {
+          out.env = env
+          return 0
+        },
+        capture: runCaptured,
+        tool: async (name, input) => chatId ? codex.tools.get(chatId)!.execute(name, input) : null,
+      })
+      return out
+    },
     pushes,
     /** A chat the user started, with a turn open in it. */
     async userChat(content = "do the thing", sendOptions?: { planMode?: boolean }) {

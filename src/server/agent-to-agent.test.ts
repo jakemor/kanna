@@ -106,7 +106,9 @@ describe("buildPromptRefusal", () => {
     const secrets = buildPromptRefusal("request_secrets")
     expect(secrets).toContain("nobody can enter secrets here")
     expect(secrets).toContain("name each secret you need and what it is for in your final reply")
-    expect(secrets).toContain("`kanna secret exec`")
+    // It is saved on the sender's side, and read from here while this chat works for it.
+    expect(secrets).toContain("It can ask the user and save them on its side.")
+    expect(secrets).toContain("After that `kanna secret exec` here finds them: a chat can use the secrets of the chat that sent it work.")
   })
 
   test("a plan is given as the reply, for the sender to approve", () => {

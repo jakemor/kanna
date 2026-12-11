@@ -6,6 +6,12 @@
  * `secrets.set`, and nothing sends one back: the tool result, the transcript,
  * snapshots and `secrets.list` carry names only. An agent uses a value by name
  * through `kanna secret exec`, which puts it in a child process's environment.
+ *
+ * A value never reaches a client or a model after that, but it does move
+ * between chats: a chat uses the secrets of the chat that sent it work
+ * (`server/secret-chain.ts`), and a chat imports one from a chat it handed
+ * work to. Between two machines it travels encrypted to the receiving one
+ * (`server/peer-secrets.ts`).
  */
 
 /** Environment-variable style, so a key is also the variable it becomes. */

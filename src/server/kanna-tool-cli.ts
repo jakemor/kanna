@@ -207,6 +207,44 @@ export function resultJson(result: KannaToolResult): unknown {
   return { text, ...result.structuredContent }
 }
 
+/**
+ * One call to the chat's tools from its shell, with the credential in `env`
+ * (kanna-tool-gateway.ts). Null when the shell is not a chat's. A call that
+ * never reached a tool comes back as an error result marked `unreached`.
+ */
+export async function callChatTool(
+  env: Record<string, string | undefined>,
+  name: string,
+  input: Record<string, unknown>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<(KannaToolResult & { unreached?: true }) | null> {
+  const url = env[KANNA_TOOLS_URL_ENV]
+  const auth = env[KANNA_TOOLS_AUTH_ENV]
+  if (!url || !auth) return null
+  const unreached = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true, unreached: true as const })
+  let response: Response
+  try {
+    response = await fetchImpl(`${url}/tools/${name}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${auth}`,
+        "content-type": "application/json",
+        ...(env[KANNA_CHAT_ID_ENV] ? { "x-kanna-chat-id": env[KANNA_CHAT_ID_ENV] } : {}),
+      },
+      body: JSON.stringify(input),
+    })
+  } catch {
+    return unreached(`could not reach Kanna at ${url}. Is it still running?`)
+  }
+  const body = await response.text()
+  if (!response.ok) {
+    let message = body.trim()
+    try { message = (JSON.parse(body) as { error?: string }).error ?? message } catch {}
+    return unreached(message)
+  }
+  return JSON.parse(body.trim().split("\n").at(-1)!) as KannaToolResult
+}
+
 export async function runKannaToolCli(argv: string[], deps: KannaToolCliDeps): Promise<number> {
   const command = deps.command ?? CLI_COMMAND
   const [first, ...rest] = argv
@@ -246,29 +284,8 @@ export async function runKannaToolCli(argv: string[], deps: KannaToolCliDeps): P
     if (KANNA_TOOLS.find((tool) => tool.name === name)?.waitsForUser) {
       deps.stderr(`Waiting for the user to answer in Kanna...\n`)
     }
-    let response: Response
-    try {
-      response = await (deps.fetch ?? fetch)(`${url}/tools/${name}`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${auth}`,
-          "content-type": "application/json",
-          ...(deps.env[KANNA_CHAT_ID_ENV] ? { "x-kanna-chat-id": deps.env[KANNA_CHAT_ID_ENV] } : {}),
-        },
-        body: JSON.stringify(parsed.input),
-      })
-    } catch {
-      deps.stderr(`${command} ${name}: could not reach Kanna at ${url}. Is it still running?\n`)
-      return 1
-    }
-    const body = await response.text()
-    if (!response.ok) {
-      let message = body.trim()
-      try { message = (JSON.parse(body) as { error?: string }).error ?? message } catch {}
-      deps.stderr(`${command} ${name}: ${message}\n`)
-      return 1
-    }
-    const result = JSON.parse(body.trim().split("\n").at(-1)!) as KannaToolResult
+    const result = await callChatTool(deps.env, name, parsed.input, deps.fetch)
+    if (!result) return 1
     const text = result.content.map((block) => block.text).join("\n")
     if (result.isError) {
       deps.stderr(`${command} ${name}: ${text}\n`)

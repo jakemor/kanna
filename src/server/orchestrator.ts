@@ -15,7 +15,10 @@ import type { ChatChange, ChatCommands } from "./chat-commands"
 import type { EventStore } from "./event-store"
 import type { ChatRecord, ChatRemote } from "./events"
 import { renderToolResultContent } from "./handoff"
-import { NOT_MAIN_ERROR, type PeerClient } from "./peer-client"
+import { NOT_MAIN_ERROR, PeerCallError, type PeerClient } from "./peer-client"
+import { createSecretsInbox } from "./peer-secrets"
+import { parsePeerSessionToken } from "./peer-turn"
+import type { SecretsService } from "./secrets"
 import { linkChatMachine } from "./peer-link-machine"
 import { getServerProviderCatalog, normalizeServerModel, SERVER_PROVIDERS } from "./provider-catalog"
 import {
@@ -136,6 +139,8 @@ interface OrchestratorArgs {
    * in tests and on a machine that never paired, nothing here delegates.
    */
   peer?: PeerClient
+  /** This machine's secrets, for `importSecret`. A getter: no keychain is touched until one is imported. */
+  secrets?: () => SecretsService
 }
 
 /**
@@ -423,6 +428,9 @@ export class ChatOrchestrator {
   private readonly closeOuts = new Map<string, { ready: boolean; timer?: ReturnType<typeof setTimeout> }>()
   private readonly closeOutGraceMs: number
   private readonly peer: PeerClient | null
+  private readonly secrets: (() => SecretsService) | null
+  /** The keys a secret imported from another machine is encrypted to on its way here. */
+  private readonly secretsInbox = createSecretsInbox()
   private childIndex: { version: number; byParent: Map<string, ChatRecord[]> } | null = null
   private bootSweep: ReturnType<typeof setTimeout> | null = null
 
@@ -435,6 +443,7 @@ export class ChatOrchestrator {
     this.now = args.now ?? Date.now
     this.closeOutGraceMs = args.closeOutGraceMs ?? CLOSE_OUT_GRACE_MS
     this.peer = args.peer ?? null
+    this.secrets = args.secrets ?? null
     this.schedules = new ScheduleRunner({
       store: this.store,
       fire: (schedule) => this.fireSchedule(schedule),
@@ -892,6 +901,87 @@ export class ChatOrchestrator {
       throw new Error(`"${name}" is not a machine this one can delegate to. get_context lists the machines.`)
     }
     return machine
+  }
+
+  /** `list_secrets` with `machine`: the names of that machine's secrets, by project. It sends no value. */
+  async listMachineSecrets(name: string) {
+    const machine = await this.requireTarget(name)
+    try {
+      return await this.peer!.callPeer(machine, "list_secrets", {})
+    } catch (error) {
+      // A machine with no such tool answers 404, like any path it does not serve.
+      if (error instanceof PeerCallError && error.status === 404) {
+        throw new Error(`${machine} runs a Kanna from before its secrets could be listed from another machine. Update Kanna on ${machine}.`)
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Copies a secret from a chat this one handed work to into this chat's
+   * project. The other half of `secret-chain.ts`: a delegate reads its
+   * delegator's secrets as it works, and a delegator takes one its delegate
+   * made, on purpose and by name. The agent sees neither value.
+   *
+   * The chat can be anywhere under this one, on this machine or another.
+   * From another machine the value comes sealed to a key made here
+   * (`peer-secrets.ts`), and needs no turn running there: this machine can
+   * call that one whenever it likes.
+   *
+   * It never replaces. What a delegate hands back is less trusted than what
+   * this project already runs on, and a chat on another machine must not be
+   * able to swap a secret this one relies on by naming it the same.
+   */
+  async importSecret(actorChatId: string, input: { chatId: string; key: string; as?: string }) {
+    if (!this.secrets) throw new Error("Secrets aren't available in this session.")
+    const actor = this.requireChat(actorChatId)
+    const target = this.requireChat(input.chatId)
+    if (!this.isParentOf(target.id, actorChatId)) {
+      throw new Error(`Chat ${target.id} is not under this chat. A secret can be imported only from a chat this one handed work to, or one below it.`)
+    }
+    const project = this.store.getProject(actor.projectId)
+    if (!project) throw new Error("This chat's project is gone.")
+    const secrets = this.secrets()
+    const name = input.as ?? input.key
+    if ((await secrets.list(project.id)).some((secret) => secret.key === name)) {
+      throw new Error(`${name} is already saved for this project, and import_secret replaces nothing. Pass as with another name.`)
+    }
+    let value: string
+    if (target.remote) {
+      value = await this.readRemoteSecret(target, input.key)
+    } else {
+      if (!(await secrets.list(target.projectId)).some((secret) => secret.key === input.key)) {
+        throw new Error(`No secret named ${input.key} is saved for chat ${target.id}'s project. list_secrets in that chat names what is.`)
+      }
+      value = (await secrets.read(target.projectId, [input.key]))[input.key]!
+    }
+    await secrets.set({ id: project.id, localPath: project.localPath }, name, value, { chatId: actorChatId })
+    return {
+      imported: name,
+      key: input.key,
+      fromChatId: target.id,
+      ...(target.remote ? { machine: target.remote.machine } : {}),
+    }
+  }
+
+  private async readRemoteSecret(target: ChatRecord, key: string) {
+    const machine = await this.requireTarget(target.remote!.machine)
+    const remoteChatId = parsePeerSessionToken(target.sessionToken)?.chatId
+    if (!remoteChatId) throw new Error(`Chat ${target.id} has not started on ${machine} yet, so it has saved nothing there.`)
+    // One key for this one answer: what comes back for another chat or
+    // another name does not open with it.
+    const owner = `${machine}\n${remoteChatId}\n${key}`
+    let sealed: unknown
+    try {
+      sealed = await this.peer!.callPeer(machine, "get_secret", { chatId: remoteChatId, key, sealTo: this.secretsInbox.issue(owner).key })
+    } catch (error) {
+      // The chat is gone there, or the machine has no such tool: both are a 404.
+      if (error instanceof PeerCallError && error.status === 404) {
+        throw new Error(`${machine} has no such chat any more, or runs a Kanna from before a secret could be imported from it.`)
+      }
+      throw error
+    }
+    return this.secretsInbox.open(sealed, { from: machine, to: this.peer!.self() ?? "", chatId: remoteChatId, keys: [key] }, owner)[key]!
   }
 
   listChats(input: {

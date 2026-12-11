@@ -7,8 +7,9 @@ import { timestamped } from "./transcript"
 import { DISPLAY_TOOLS } from "./kanna-display-tools"
 import { GENERATE_IMAGES_TOOL } from "./kanna-image-tools"
 import { ORCHESTRATION_TOOLS } from "./kanna-orchestration-tools"
-import { SECRET_TOOLS } from "./kanna-secret-tools"
+import { SECRET_CLI_TOOLS, SECRET_TOOLS } from "./kanna-secret-tools"
 import type { ChatOrchestrator } from "./orchestrator"
+import type { SecretChain } from "./secret-chain"
 import type { SecretsService } from "./secrets"
 
 export interface KannaToolResult {
@@ -33,6 +34,8 @@ interface KannaToolContext {
   orchestration?: ChatOrchestrator
   projectId?: string
   secrets?: SecretsService
+  /** Whose secrets this chat may use beyond its own project's. See `secret-chain.ts`. */
+  secretChain?: SecretChain
 }
 
 export interface KannaToolDefinition {
@@ -55,6 +58,13 @@ export const KANNA_TOOL_DESCRIPTION_LIMIT = 2048
 export const KANNA_TOOLS: readonly KannaToolDefinition[] = [...DISPLAY_TOOLS, GENERATE_IMAGES_TOOL, ...ORCHESTRATION_TOOLS, ...SECRET_TOOLS]
 
 export const KANNA_TOOL_NAMES = KANNA_TOOLS.map((tool) => tool.name)
+
+/**
+ * What a chat's runtime answers: the tools above, and the calls `kanna
+ * secret` makes from the chat's shell (`SECRET_CLI_TOOLS`). No provider is
+ * handed the second kind as a tool, and `kanna <tool>` does not run them.
+ */
+const RUNTIME_TOOLS: readonly KannaToolDefinition[] = [...KANNA_TOOLS, ...SECRET_CLI_TOOLS]
 
 export function kannaToolName(name: string): string | undefined {
   return KANNA_TOOL_NAMES.find((candidate) => name === candidate || name === `mcp__kanna__${candidate}`)
@@ -92,7 +102,8 @@ export class KannaToolRuntime implements KannaToolHost {
     orchestration?: ChatOrchestrator
     projectId?: string
     secrets?: SecretsService
-  }, private readonly definitions: readonly KannaToolDefinition[] = KANNA_TOOLS) {}
+    secretChain?: SecretChain
+  }, private readonly definitions: readonly KannaToolDefinition[] = RUNTIME_TOOLS) {}
 
   abort() {
     this.abortController.abort()
@@ -133,6 +144,7 @@ export class KannaToolRuntime implements KannaToolHost {
         orchestration: this.context.orchestration,
         projectId: this.context.projectId,
         secrets: this.context.secrets,
+        secretChain: this.context.secretChain,
         requestSecrets: async (request) => {
           tool = normalizeToolCall({ toolName: definition.name, toolId, input: request as unknown as Record<string, unknown> })
           if (tool.toolKind !== "request_secrets") throw new Error("Tool does not request secrets")

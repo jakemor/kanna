@@ -5,6 +5,7 @@ import { stripSystemMessages } from "../../../shared/message-preview"
 import { ADOPTED_REPORT_STATUS, reportOutcome, splitReportSections, type ReportSection } from "../../../shared/report-sections"
 import { cn } from "../../lib/utils"
 import { useChatReferenceActions, useChatSchedules, useSidebarThread } from "../chat-ui/chat-reference"
+import { chatMachine, MachineMark } from "../chat-ui/MachineMark"
 import { formatScheduleTrigger } from "../chat-ui/widgets/SchedulesWidget"
 import { CLAMP_LINES, ClampedMessageText, FOLD_SURFACE_ATTRIBUTE } from "./ClampedMessageText"
 import { ChatReplyQuote } from "./ChatToolMessage"
@@ -211,9 +212,13 @@ export function ReportMarker({ section, outcome, flash = false }: {
     <span className="grid min-w-0 grid-cols-[auto_1fr] items-center gap-1.5">
       {/* A tool row's mark slot, mark and words (ToolCallMessage). */}
       <span className="relative flex h-5 w-5 items-center justify-center">
+        {/* A reply from a chat on another machine carries that machine's
+            icon, the one cue on this line that it came from elsewhere. */}
         {failed
           ? <X aria-hidden className="size-4 text-destructive" />
-          : <MessageCircle aria-hidden className="size-4 text-muted-icon" />}
+          : thread && chatMachine(thread.row)
+            ? <MachineMark row={thread.row} className="text-muted-icon" />
+            : <MessageCircle aria-hidden className="size-4 text-muted-icon" />}
       </span>
       <span className="h-5 min-w-0 truncate text-left font-medium text-foreground/80">{label}</span>
     </span>

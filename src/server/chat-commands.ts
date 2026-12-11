@@ -83,7 +83,7 @@ export function createChatCommands({ store, agent, analytics, delegatorMode }: C
     async create(
       projectId: string,
       lineage?: ChatLineage,
-      options?: { delegator?: boolean; chatId?: string; hidden?: boolean; remote?: ChatRemote },
+      options?: { delegator?: boolean; chatId?: string; hidden?: boolean; remote?: ChatRemote; peerMachine?: string },
     ): Promise<ChatCommandOutcome<{ chatId: string }>> {
       const delegator = options?.delegator ?? (!lineage?.parentChatId && Boolean(delegatorMode?.()))
       const chat = await store.createChat(projectId, lineage, { ...options, delegator })

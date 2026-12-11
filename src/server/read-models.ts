@@ -17,6 +17,7 @@ import type { WorkingTreeProbe } from "./diff-store"
 import type { ProjectRepoLabel } from "./worktree-probe"
 import type { ChatRecord, StoreState, TouchedFile } from "./events"
 import { resolveLocalPath } from "./paths"
+import { linkChatMachine, shownChatTitle } from "./peer-link-machine"
 import { SERVER_PROVIDERS } from "./provider-catalog"
 import { buildTranscriptOutline } from "../shared/transcript-window"
 import type { ChatTurnFolds, TranscriptOutlineEntry } from "../shared/types"
@@ -278,11 +279,12 @@ export function deriveSidebarData(
         const uncommittedWork = dirtyTree != null
           && (chat.touchedFiles?.some((file) => isTouchLive(file, dirtyTree)) ?? false)
         const status = deriveStatus(chat, activeStatuses.get(chat.id))
+        const peerMachine = linkChatMachine(chat)
         return {
           _id: chat.id,
           _creationTime: chat.createdAt,
           chatId: chat.id,
-          title: chat.title,
+          title: shownChatTitle(chat),
           status,
           unread: chat.unread,
           ...(chat.doneAt ? { done: true, doneAt: chat.doneAt } : {}),
@@ -312,6 +314,8 @@ export function deriveSidebarData(
           // server that sends it from one that predates it.
           hidden: Boolean(chat.hidden),
           ...(chat.delegator ? { delegator: true as const } : {}),
+          ...(chat.remote ? { remoteMachine: chat.remote.machine } : {}),
+          ...(peerMachine ? { peerMachine } : {}),
         }
       })
   }
@@ -491,7 +495,7 @@ export function deriveChatSnapshot(
     chatId: chat.id,
     projectId: project.id,
     localPath: project.localPath,
-    title: chat.title,
+    title: shownChatTitle(chat),
     status,
     ...waitingOnField(status, waitingOn),
     ...(queuePaused ? { queuePaused: true as const } : {}),

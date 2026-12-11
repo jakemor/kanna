@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { SidebarChatRow } from "../../../shared/types"
 import type { SidebarThread } from "../../lib/thread-sections"
+import { TooltipProvider } from "../ui/tooltip"
 import { renderChatStatusDot, ThreadRowContent } from "./ThreadRowContent"
 
 const baseChat: SidebarChatRow = {
@@ -300,5 +301,31 @@ describe("ThreadRowContent and delegators", () => {
       expect(drafted).toContain("lucide-pencil-line")
       expect(drafted).not.toContain("lucide-compass")
     }
+  })
+})
+
+describe("ThreadRowContent on another machine", () => {
+  // lucide names the svg after the icon: the switcher's machine icon and the chat bubble.
+  const MACHINE = "lucide-laptop-minimal"
+  const renderInProvider = (props: Parameters<typeof ThreadRowContent>[0]) => (
+    renderToStaticMarkup(<TooltipProvider><ThreadRowContent {...props} /></TooltipProvider>)
+  )
+
+  test("a chat running on another machine shows the machine icon in place of the harness", () => {
+    const html = renderInProvider({ thread: thread({ remoteMachine: "studio" }), detailLabel: null })
+    expect(html).toContain(MACHINE)
+    expect(html).toContain('aria-label="Running on studio"')
+  })
+
+  test("a link chat shows the machine it stands for", () => {
+    const html = renderInProvider({ thread: thread({ peerMachine: "main-mac", provider: null }), detailLabel: null })
+    expect(html).toContain(MACHINE)
+    expect(html).toContain('aria-label="From main-mac"')
+    expect(html).not.toContain("lucide-message-circle")
+  })
+
+  test("a chat on this machine keeps its own icon, and a draft still takes the slot", () => {
+    expect(renderRow({ thread: thread(), detailLabel: null })).not.toContain(MACHINE)
+    expect(renderInProvider({ thread: thread({ remoteMachine: "studio" }), hasDraft: true, detailLabel: null })).not.toContain(MACHINE)
   })
 })

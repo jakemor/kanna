@@ -10,7 +10,7 @@
  * the same plain 404, whoever asks: a browser through the proxy, a local
  * request, the raw tunnel. None may learn the path exists.
  *
- * The caller acts as a link chat, "Peer: <caller>", made on its first
+ * The caller acts as a link chat, named for the caller, made on its first
  * `create_chat`. The chats it starts are created by the link chat, which
  * gives three things for free: the caller can reach only chats it started
  * (`createdByChatId`), the depth and live-chat budget counts them under one
@@ -210,8 +210,10 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
       pending = (async () => {
         const id = linkChatId(caller)
         if (store.state.chatsById.has(id)) return id
-        const created = await commands.create(projectId, undefined, { chatId: id, delegator: false })
-        await commands.rename(id, `Peer: ${caller}`)
+        // `peerMachine` is what marks it as another machine in the client
+        // (a machine icon, its name on hover), so the title needs no prefix.
+        const created = await commands.create(projectId, undefined, { chatId: id, delegator: false, peerMachine: caller })
+        await commands.rename(id, caller)
         deps.push(created.changed!)
         return id
       })().finally(() => creating.delete(caller))

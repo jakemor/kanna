@@ -645,7 +645,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     // The work reached the dev-box's agent, sent by the link chat.
     await waitFor(() => devboxCodex.hasOpenTurn(created.chatId))
     expect(devboxCodex.turn(created.chatId).content).toContain("say hello from the dev-box")
-    expect(devboxCodex.turn(created.chatId).content).toContain(`"Peer: ${SUBDOMAIN}"`)
+    expect(devboxCodex.turn(created.chatId).content).toContain(`an agent on ${SUBDOMAIN}, another of this account's machines`)
 
     // The same call again, as after an answer that never came back: the
     // same chat, and no second turn.
@@ -663,7 +663,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
 
     // Both chats are in the dev-box's own sidebar.
     const sidebar = await devboxSidebar()
-    expect(sidebar).toContain(`"Peer: ${SUBDOMAIN}"`)
+    expect(sidebar).toContain(`"peerMachine":"${SUBDOMAIN}"`)
     expect(sidebar).toContain("\"Wire delegated chat\"")
 
     // The reply comes back by reading the chat, as the peer turn does.

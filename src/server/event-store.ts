@@ -823,6 +823,7 @@ export class EventStore {
           ...(event.delegator ? { delegator: true as const } : {}),
           ...(event.hidden ? { hidden: true as const } : {}),
           ...(event.remote ? { remote: event.remote } : {}),
+          ...(event.peerMachine ? { peerMachine: event.peerMachine } : {}),
         }
         this.state.chatsById.set(chat.id, chat)
         break
@@ -1510,7 +1511,7 @@ export class EventStore {
   async createChat(
     projectId: string,
     lineage?: { parentChatId?: string; createdByChatId?: string },
-    options?: { delegator?: boolean; chatId?: string; hidden?: boolean; remote?: ChatRemote },
+    options?: { delegator?: boolean; chatId?: string; hidden?: boolean; remote?: ChatRemote; peerMachine?: string },
   ) {
     const project = this.state.projectsById.get(projectId)
     if (!project || project.deletedAt) {
@@ -1538,6 +1539,7 @@ export class EventStore {
       // A chat started under another is shown with it unless told otherwise.
       ...((options?.hidden ?? Boolean(lineage?.parentChatId)) ? { hidden: true } : {}),
       ...(options?.remote ? { remote: options.remote } : {}),
+      ...(options?.peerMachine ? { peerMachine: options.peerMachine } : {}),
     }
     await this.append(this.chatsLogPath, event)
     return this.state.chatsById.get(chatId)!

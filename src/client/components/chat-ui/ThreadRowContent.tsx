@@ -8,6 +8,7 @@ import { waitingOnLabel } from "../../lib/waiting-on"
 import { AnimatedShinyText } from "../ui/animated-shiny-text"
 import { ProjectIcon } from "../ui/project-icon"
 import { PROVIDER_ICONS } from "./ChatPreferenceControls"
+import { chatMachine, MachineMark } from "./MachineMark"
 
 /**
  * Canonical inner content of a thread row — status glyph / harness icon,
@@ -147,13 +148,19 @@ export function ThreadRowContent({
   // opted out of receding entirely.
   const needsAttention = thread.row.status !== "idle" || thread.row.unread
   const dimTitle = dimIdleTitles && !isActive && !hasUncommittedWork && !needsAttention
+  // A chat on another machine (or the link chat standing for one) takes the
+  // machine icon over the harness: which machine it is on is the surprise,
+  // and nothing else on the row says so. The draft pencil still wins.
+  const onMachine = !showsDraft && chatMachine(thread.row) !== null
   return (
     <>
       {statusDot ?? (showProjectIcon && !showsDraft
         ? <ProjectIcon name={thread.projectTitle} iconUrl={thread.projectIconUrl} className={thread.archived ? "opacity-50" : undefined} />
-        : HarnessIcon
-          ? <HarnessIcon className={iconClass} />
-          : <MessageCircle className={iconClass} />)}
+        : onMachine
+          ? <MachineMark row={thread.row} className={iconClass} />
+          : HarnessIcon
+            ? <HarnessIcon className={iconClass} />
+            : <MessageCircle className={iconClass} />)}
       {thread.row.status === "running" || thread.row.status === "starting" ? (
         <AnimatedShinyText
           className="!mx-0 min-w-0 shrink truncate"

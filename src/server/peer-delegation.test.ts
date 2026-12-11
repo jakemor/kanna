@@ -168,7 +168,7 @@ describe("a chat on another machine", () => {
 
     // The worker's side: an ordinary listed chat, started by the link chat.
     const linkId = peerLinkChatId("main-mac", 0)
-    expect(worker.store.getChat(linkId)).toMatchObject({ title: "Peer: main-mac" })
+    expect(worker.store.getChat(linkId)).toMatchObject({ title: "main-mac", peerMachine: "main-mac" })
     expect(worker.store.getChat(workerChatId)).toMatchObject({ title: "Fix the build", createdByChatId: linkId, projectId: worker.project.id })
     expect(worker.store.getChat(workerChatId)?.hidden).toBeUndefined()
     expect(worker.codex.turn(workerChatId).content).toContain("fix the build")

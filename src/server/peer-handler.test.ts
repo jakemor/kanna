@@ -165,7 +165,7 @@ describe("create_chat", () => {
 
     const linkId = peerLinkChatId(CALLER, 0)
     expect(linkId).toMatch(UUID)
-    expect(machine.store.getChat(linkId)).toMatchObject({ title: `Peer: ${CALLER}`, projectId: machine.project.id })
+    expect(machine.store.getChat(linkId)).toMatchObject({ title: CALLER, peerMachine: CALLER, projectId: machine.project.id })
     expect(machine.store.getChat(linkId)?.delegator).toBeUndefined()
     expect(machine.store.getChat(linkId)?.hidden).toBeUndefined()
 
@@ -226,7 +226,7 @@ describe("create_chat", () => {
     const linkId = peerLinkChatId(CALLER, 0)
     expect(machine.store.getChat(one.chatId)?.createdByChatId).toBe(linkId)
     expect(machine.store.getChat(two.chatId)?.createdByChatId).toBe(linkId)
-    const links = [...machine.store.state.chatsById.values()].filter((chat) => chat.title.startsWith("Peer: "))
+    const links = [...machine.store.state.chatsById.values()].filter((chat) => chat.peerMachine === CALLER)
     expect(links.map((chat) => chat.id)).toEqual([linkId])
   })
 
@@ -268,7 +268,7 @@ describe("a delegated chat's turn is an agent's", () => {
     const linkId = peerLinkChatId(CALLER, 0)
     expect(machine.prompts(created.chatId)[0]).toMatchObject({ content: "fix the build", source: { kind: "agent", chatId: linkId } })
     // The model is told who is asking, and not to stop for the user.
-    expect(machine.codex.turn(created.chatId).content).toContain(`"Peer: ${CALLER}"`)
+    expect(machine.codex.turn(created.chatId).content).toContain(`an agent on ${CALLER}, another of this account's machines`)
     expect(machine.codex.turn(created.chatId).content).toContain("not typed by the user")
 
     await until(() => machine.codex.tools.has(created.chatId), "the chat's tools")
@@ -633,7 +633,7 @@ describe("the link chat", () => {
     const newLink = peerLinkChatId(CALLER, 1)
     expect(newLink).toMatch(UUID)
     expect(newLink).not.toBe(oldLink)
-    expect(machine.store.getChat(newLink)).toMatchObject({ title: `Peer: ${CALLER}` })
+    expect(machine.store.getChat(newLink)).toMatchObject({ title: CALLER, peerMachine: CALLER })
     expect(machine.store.getChat(second.chatId)?.createdByChatId).toBe(newLink)
     await ok(call(machine, "read_chat", { chatId: second.chatId }))
     await expectNotFound(call(machine, "read_chat", { chatId: first.chatId }))

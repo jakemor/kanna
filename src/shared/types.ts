@@ -1283,6 +1283,16 @@ export interface SidebarChatRow {
   delegator?: true
   /** With `status: "waiting_on_subagent"`, and only then: how many of what. */
   waitingOn?: WaitingOn
+  /**
+   * The subdomain of the account's machine this chat runs on, when that is
+   * not this one: a chat started with `machine` (`ChatRecord.remote`).
+   */
+  remoteMachine?: string
+  /**
+   * The subdomain of the machine this chat stands for: the link chat through
+   * which another machine's chats start chats here (`ChatRecord.peerMachine`).
+   */
+  peerMachine?: string
 }
 
 /**

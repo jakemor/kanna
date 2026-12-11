@@ -16,6 +16,7 @@ import type { EventStore } from "./event-store"
 import type { ChatRecord, ChatRemote } from "./events"
 import { renderToolResultContent } from "./handoff"
 import { NOT_MAIN_ERROR, type PeerClient } from "./peer-client"
+import { linkChatMachine } from "./peer-link-machine"
 import { getServerProviderCatalog, normalizeServerModel, SERVER_PROVIDERS } from "./provider-catalog"
 import {
   computeFirstRun,
@@ -2054,7 +2055,13 @@ export class ChatOrchestrator {
       const parentNote = chat?.parentChatId !== source.chatId
         ? ""
         : ` It ${chat.adopted ? "adopted" : "started"} this chat, and your final reply is sent back to it when you finish.`
-      notices.push(`<system-message>This message was sent by the agent in Kanna chat "${sender?.title ?? "unknown"}" (chat id ${source.chatId}), not typed by the user.${parentNote}${agentNote}</system-message>`)
+      // A link chat stands for another machine (`peer-handler.ts`), and its
+      // title is only that machine's name, so the notice says what it is.
+      const senderMachine = sender ? linkChatMachine(sender) : undefined
+      const sentBy = senderMachine
+        ? `an agent on ${senderMachine}, another of this account's machines, through Kanna chat "${sender!.title}"`
+        : `the agent in Kanna chat "${sender?.title ?? "unknown"}"`
+      notices.push(`<system-message>This message was sent by ${sentBy} (chat id ${source.chatId}), not typed by the user.${parentNote}${agentNote}</system-message>`)
     } else if (source?.kind === "report") {
       notices.push("<system-message>This is Kanna reporting on chats you started, not a message from the user. Carry on with what you were doing for the user.</system-message>")
     } else if (source?.kind === "schedule") {

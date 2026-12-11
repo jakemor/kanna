@@ -208,6 +208,12 @@ export interface ChatRecord {
    * Set when the chat is made; a later message can change the run settings.
    */
   remote?: ChatRemote
+  /**
+   * Set on a link chat (`peer-handler.ts`): the subdomain of the machine it
+   * stands for, whose chats start chats here. Kept apart from the title, which
+   * the user can rename, so the client can always say which machine it is.
+   */
+  peerMachine?: string
   /** The chat this one was forked from. */
   forkedFromChatId?: string
   /**
@@ -351,6 +357,8 @@ export type ChatEvent =
       hidden?: boolean
       /** See `ChatRecord.remote`. */
       remote?: ChatRemote
+      /** See `ChatRecord.peerMachine`. */
+      peerMachine?: string
     }
   | {
       v: 2

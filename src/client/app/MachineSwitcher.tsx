@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
-import { ChevronsUpDown, Cloud, ExternalLink, LaptopMinimal, Loader2, Settings2, X } from "lucide-react"
+import { ChevronsUpDown, Cloud, ExternalLink, Loader2, Settings2, X } from "lucide-react"
+import { MachineIcon } from "../components/chat-ui/MachineMark"
 import {
   Dialog,
   DialogBody,
@@ -214,7 +215,7 @@ export function MachineSwitcher({ onDismissCloudSetup }: { onDismissCloudSetup: 
         trigger={
           <>
             <span className="flex min-w-0 items-center gap-2">
-              <LaptopMinimal className="size-4 shrink-0" />
+              <MachineIcon className="size-4 shrink-0" />
               <span className="truncate text-xs font-medium">
                 {switchingTo ?? currentMachine?.name ?? (showingThisMac ? THIS_MAC_NAME : window.location.hostname)}
               </span>

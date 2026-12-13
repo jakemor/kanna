@@ -1,5 +1,5 @@
-import type { ReactNode } from "react"
-import { Archive, Code, Copy, EyeOff, FolderOpen, Github, Pencil, PencilOff, Pin, PinOff, RotateCcw, Split, SquarePen, Trash2, UserRoundPlus } from "lucide-react"
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react"
+import { Archive, Check, Code, Copy, EyeOff, FolderOpen, Github, Link2, Pencil, PencilOff, Pin, PinOff, RotateCcw, Split, SquarePen, Trash2, UserRoundPlus } from "lucide-react"
 import { DelegatorIcon } from "../delegator-icon"
 import { getRepoUrlLabel } from "../../../../shared/git-url"
 import {
@@ -8,6 +8,7 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
+  useCloseContextMenu,
 } from "../../ui/context-menu"
 import { useOpenedOnce } from "../../../hooks/useOpenedOnce"
 
@@ -143,7 +144,78 @@ export function ProjectSectionMenu({
   )
 }
 
+/**
+ * A chat's right-click menu, around whatever stands for the chat. Its items
+ * are `ChatRowMenuItems`.
+ */
 export function ChatRowMenu({
+  children,
+  ...items
+}: ComponentProps<typeof ChatRowMenuItems> & { children: ReactNode }) {
+  // There is one of these per sidebar row and the menu below is a dozen items
+  // with icons, rebuilt on every render of the row that owns it. Nothing is
+  // built until the menu has actually been opened once — see `useOpenedOnce`.
+  const [menuOpened, handleMenuOpenChange] = useOpenedOnce()
+
+  return (
+    <ContextMenu onOpenChange={handleMenuOpenChange}>
+      <ContextMenuTrigger asChild>
+        {children}
+      </ContextMenuTrigger>
+      {!menuOpened ? null : (
+        <ContextMenuContent>
+          <ChatRowMenuItems {...items} />
+        </ContextMenuContent>
+      )}
+    </ContextMenu>
+  )
+}
+
+/** How long "Copied" shows in the menu before it closes. */
+const COPY_LINK_FEEDBACK_MS = 700
+
+/**
+ * "Copy Link": the chat's URL to the clipboard. The menu stays open a moment
+ * on "Copied" (or "Couldn't Copy"), the way Share Chat in the navbar's menu
+ * shows its check, and then closes; a menu that closed at once would leave no
+ * sign the copy happened.
+ *
+ * The copy starts inside the select handler, while the click still counts as
+ * a user gesture, which `navigator.clipboard` needs in Safari and iOS.
+ */
+function CopyLinkMenuItem({ onCopyLink }: { onCopyLink: () => Promise<boolean> }) {
+  const closeMenu = useCloseContextMenu()
+  const [result, setResult] = useState<"copied" | "failed" | null>(null)
+  const closeTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(closeTimer.current), [])
+
+  return (
+    <ContextMenuItem
+      closeOnSelect={false}
+      onSelect={(event) => {
+        event.preventDefault()
+        if (result !== null) return
+        void onCopyLink().catch(() => false).then((copied) => {
+          setResult(copied ? "copied" : "failed")
+          closeTimer.current = window.setTimeout(() => closeMenu?.(), COPY_LINK_FEEDBACK_MS)
+        })
+      }}
+    >
+      {result === "copied"
+        ? <Check className="h-3.5 w-3.5 text-emerald-400" />
+        : <Link2 className="h-3.5 w-3.5" />}
+      <span className="text-xs font-medium">
+        {result === "copied" ? "Copied" : result === "failed" ? "Couldn't Copy" : "Copy Link"}
+      </span>
+    </ContextMenuItem>
+  )
+}
+
+/**
+ * The items of a chat's right-click menu (`ChatRowMenu`). Apart from the menu
+ * so a test can render them without opening it.
+ */
+export function ChatRowMenuItems({
   canFork,
   archived,
   pinned,
@@ -153,6 +225,7 @@ export function ChatRowMenu({
   onNewChat,
   onRename,
   onShare,
+  onCopyLink,
   onCopyPath,
   onOpenInFinder,
   onOpenInEditor,
@@ -164,7 +237,6 @@ export function ChatRowMenu({
   delegatorToggleTitle,
   onToggleDelegator,
   leadingItems,
-  children,
 }: {
   pinned?: boolean
   onTogglePin?: () => void
@@ -186,6 +258,11 @@ export function ChatRowMenu({
   onNewChat: () => void
   onRename: () => void
   onShare: () => void
+  /**
+   * Copies the chat's link, resolving whether it reached the clipboard.
+   * Absent where a link has nowhere to lead (the standalone export).
+   */
+  onCopyLink?: () => Promise<boolean>
   onCopyPath: () => void
   onOpenInFinder: () => void
   onOpenInEditor: () => void
@@ -204,173 +281,161 @@ export function ChatRowMenu({
    * off from them: a tab's Close items. They act on the place, not the chat.
    */
   leadingItems?: ReactNode
-  children: ReactNode
 }) {
-  // There is one of these per sidebar row and the menu below is a dozen items
-  // with icons, rebuilt on every render of the row that owns it. Nothing is
-  // built until the menu has actually been opened once — see `useOpenedOnce`.
-  const [menuOpened, handleMenuOpenChange] = useOpenedOnce()
-
   return (
-    <ContextMenu onOpenChange={handleMenuOpenChange}>
-      <ContextMenuTrigger asChild>
-        {children}
-      </ContextMenuTrigger>
-      {!menuOpened ? null : (
-        <ContextMenuContent>
-          {leadingItems ? (
-            <>
-              {leadingItems}
-              <ContextMenuSeparator />
-            </>
-          ) : null}
-          {onTogglePin ? (
-            <ContextMenuItem onSelect={onTogglePin}>
-              {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-              <span className="text-xs font-medium">{pinned ? "Unpin" : "Pin"}</span>
-            </ContextMenuItem>
-          ) : null}
-          {onToggleDelegator ? (
-            // The role is in the agent's system prompt, so the flip waits for
-            // the chat's next turn, which restarts the agent's session with
-            // the conversation carried over. The item says so where it is read.
-            <ContextMenuItem onSelect={onToggleDelegator} title="Takes effect on this chat's next turn, which restarts its agent session">
-              <DelegatorIcon className="h-3.5 w-3.5" />
-              <span className="text-xs font-medium">{delegatorToggleTitle}</span>
-              <span className="ml-auto pl-3 text-[11px] text-muted-foreground">Next turn</span>
-            </ContextMenuItem>
-          ) : null}
-          {/* Draft leads: its own section, for something only this chat has and
-              only while it has it — so when it's there, it's what you opened the
-              menu for. */}
-          {onClearDraft ? (
-            <>
-              <ContextMenuItem
-                onSelect={(event) => {
-                  event.preventDefault()
-                  onClearDraft()
-                }}
-              >
-                <PencilOff className="h-3.5 w-3.5" />
-                <span className="text-xs font-medium">Clear Draft</span>
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-            </>
-          ) : null}
-
-          {archived && onRestore ? (
-            <>
-              <ContextMenuItem
-                onSelect={(event) => {
-                  event.preventDefault()
-                  onRestore()
-                }}
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span className="text-xs font-medium">Restore</span>
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-            </>
-          ) : null}
-
-          {/* Chat actions */}
-          <ContextMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              onRename()
-            }}
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">Rename</span>
-          </ContextMenuItem>
-          <ContextMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              onShare()
-            }}
-          >
-            <UserRoundPlus className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">Share</span>
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={!canFork}
-            onSelect={(event) => {
-              event.preventDefault()
-              if (!canFork) return
-              onFork()
-            }}
-          >
-            <Split className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">Fork</span>
-          </ContextMenuItem>
-
+    <>
+      {leadingItems ? (
+        <>
+          {leadingItems}
           <ContextMenuSeparator />
-
-          {/* Project actions */}
+        </>
+      ) : null}
+      {onTogglePin ? (
+        <ContextMenuItem onSelect={onTogglePin}>
+          {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+          <span className="text-xs font-medium">{pinned ? "Unpin" : "Pin"}</span>
+        </ContextMenuItem>
+      ) : null}
+      {onToggleDelegator ? (
+        // The role is in the agent's system prompt, so the flip waits for
+        // the chat's next turn, which restarts the agent's session with
+        // the conversation carried over. The item says so where it is read.
+        <ContextMenuItem onSelect={onToggleDelegator} title="Takes effect on this chat's next turn, which restarts its agent session">
+          <DelegatorIcon className="h-3.5 w-3.5" />
+          <span className="text-xs font-medium">{delegatorToggleTitle}</span>
+          <span className="ml-auto pl-3 text-[11px] text-muted-foreground">Next turn</span>
+        </ContextMenuItem>
+      ) : null}
+      {/* Draft leads: its own section, for something only this chat has and
+          only while it has it — so when it's there, it's what you opened the
+          menu for. */}
+      {onClearDraft ? (
+        <>
           <ContextMenuItem
             onSelect={(event) => {
               event.preventDefault()
-              onNewChat()
+              onClearDraft()
             }}
           >
-            <SquarePen className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">New Chat</span>
+            <PencilOff className="h-3.5 w-3.5" />
+            <span className="text-xs font-medium">Clear Draft</span>
           </ContextMenuItem>
-          <ContextMenuItem
-            onSelect={(event) => {
-              event.stopPropagation()
-              onCopyPath()
-            }}
-          >
-            <Copy className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">Copy Path</span>
-          </ContextMenuItem>
-          <ContextMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              onOpenInFinder()
-            }}
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">Open in Finder</span>
-          </ContextMenuItem>
-          <ContextMenuItem
-            onSelect={(event) => {
-              event.stopPropagation()
-              onOpenInEditor()
-            }}
-          >
-            <Code className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">Open in {editorLabel}</span>
-          </ContextMenuItem>
-          <OpenRepoMenuItem repoUrl={repoUrl} />
-
           <ContextMenuSeparator />
+        </>
+      ) : null}
 
-          {/* Chat lifecycle */}
-          {!archived ? (
-            <ContextMenuItem
-              onSelect={(event) => {
-                event.preventDefault()
-                onArchive()
-              }}
-            >
-              <Archive className="h-3.5 w-3.5" />
-              <span className="text-xs font-medium">Archive Chat</span>
-            </ContextMenuItem>
-          ) : null}
+      {archived && onRestore ? (
+        <>
           <ContextMenuItem
             onSelect={(event) => {
               event.preventDefault()
-              onDelete()
+              onRestore()
             }}
-            className="text-destructive dark:text-red-400 hover:bg-destructive/10 focus:bg-destructive/10 dark:hover:bg-red-500/20 dark:focus:bg-red-500/20"
           >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium">Delete Chat</span>
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="text-xs font-medium">Restore</span>
           </ContextMenuItem>
-        </ContextMenuContent>
-      )}
-    </ContextMenu>
+          <ContextMenuSeparator />
+        </>
+      ) : null}
+
+      {/* Chat actions */}
+      <ContextMenuItem
+        onSelect={(event) => {
+          event.preventDefault()
+          onRename()
+        }}
+      >
+        <Pencil className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">Rename</span>
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={(event) => {
+          event.preventDefault()
+          onShare()
+        }}
+      >
+        <UserRoundPlus className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">Share</span>
+      </ContextMenuItem>
+      {onCopyLink ? <CopyLinkMenuItem onCopyLink={onCopyLink} /> : null}
+      <ContextMenuItem
+        disabled={!canFork}
+        onSelect={(event) => {
+          event.preventDefault()
+          if (!canFork) return
+          onFork()
+        }}
+      >
+        <Split className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">Fork</span>
+      </ContextMenuItem>
+
+      <ContextMenuSeparator />
+
+      {/* Project actions */}
+      <ContextMenuItem
+        onSelect={(event) => {
+          event.preventDefault()
+          onNewChat()
+        }}
+      >
+        <SquarePen className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">New Chat</span>
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={(event) => {
+          event.stopPropagation()
+          onCopyPath()
+        }}
+      >
+        <Copy className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">Copy Path</span>
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={(event) => {
+          event.preventDefault()
+          onOpenInFinder()
+        }}
+      >
+        <FolderOpen className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">Open in Finder</span>
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={(event) => {
+          event.stopPropagation()
+          onOpenInEditor()
+        }}
+      >
+        <Code className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">Open in {editorLabel}</span>
+      </ContextMenuItem>
+      <OpenRepoMenuItem repoUrl={repoUrl} />
+
+      <ContextMenuSeparator />
+
+      {/* Chat lifecycle */}
+      {!archived ? (
+        <ContextMenuItem
+          onSelect={(event) => {
+            event.preventDefault()
+            onArchive()
+          }}
+        >
+          <Archive className="h-3.5 w-3.5" />
+          <span className="text-xs font-medium">Archive Chat</span>
+        </ContextMenuItem>
+      ) : null}
+      <ContextMenuItem
+        onSelect={(event) => {
+          event.preventDefault()
+          onDelete()
+        }}
+        className="text-destructive dark:text-red-400 hover:bg-destructive/10 focus:bg-destructive/10 dark:hover:bg-red-500/20 dark:focus:bg-red-500/20"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+        <span className="text-xs font-medium">Delete Chat</span>
+      </ContextMenuItem>
+    </>
   )
 }

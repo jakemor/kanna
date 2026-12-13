@@ -1289,6 +1289,12 @@ export interface SidebarChatRow {
    */
   remoteMachine?: string
   /**
+   * With `remoteMachine`: the chat's id on that machine, once its first turn
+   * has started there. A link to the chat ("Copy Link") opens it there,
+   * where the work runs, and not this machine's mirror of it.
+   */
+  remoteChatId?: string
+  /**
    * The subdomain of the machine this chat stands for: the link chat through
    * which another machine's chats start chats here (`ChatRecord.peerMachine`).
    */

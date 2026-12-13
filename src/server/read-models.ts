@@ -18,6 +18,7 @@ import type { ProjectRepoLabel } from "./worktree-probe"
 import type { ChatRecord, StoreState, TouchedFile } from "./events"
 import { resolveLocalPath } from "./paths"
 import { linkChatMachine, shownChatTitle } from "./peer-link-machine"
+import { parsePeerSessionToken } from "./peer-turn"
 import { SERVER_PROVIDERS } from "./provider-catalog"
 import { buildTranscriptOutline } from "../shared/transcript-window"
 import type { ChatTurnFolds, TranscriptOutlineEntry } from "../shared/types"
@@ -280,6 +281,7 @@ export function deriveSidebarData(
           && (chat.touchedFiles?.some((file) => isTouchLive(file, dirtyTree)) ?? false)
         const status = deriveStatus(chat, activeStatuses.get(chat.id))
         const peerMachine = linkChatMachine(chat)
+        const remoteChatId = chat.remote ? parsePeerSessionToken(chat.sessionToken)?.chatId : undefined
         return {
           _id: chat.id,
           _creationTime: chat.createdAt,
@@ -315,6 +317,7 @@ export function deriveSidebarData(
           hidden: Boolean(chat.hidden),
           ...(chat.delegator ? { delegator: true as const } : {}),
           ...(chat.remote ? { remoteMachine: chat.remote.machine } : {}),
+          ...(remoteChatId ? { remoteChatId } : {}),
           ...(peerMachine ? { peerMachine } : {}),
         }
       })

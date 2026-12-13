@@ -75,6 +75,24 @@ describe("read models", () => {
     expect(snapshot("resting")?.runtime.status).toBe("idle")
   })
 
+  test("a chat running on another machine names its id there once it has started", () => {
+    const state = createEmptyState()
+    state.projectsById.set("p", { id: "p", localPath: "/tmp/p", title: "P", createdAt: 1, updatedAt: 1 })
+    const remote = { machine: "devbox", projectId: "w", delegator: false }
+    for (const [id, sessionToken] of [["started", "worker-9:4"], ["pending", null]] as const) {
+      state.chatsById.set(id, {
+        id, projectId: "p", title: id, createdAt: 1, updatedAt: 1, unread: false, provider: null,
+        planMode: false, autoPlan: false, sessionToken, hasMessages: true, lastMessageAt: 1, lastTurnOutcome: null, remote,
+      })
+    }
+
+    const rows = deriveSidebarData(state, new Map()).projectGroups[0]!.chats
+    expect(Object.fromEntries(rows.map((row) => [row.chatId, [row.remoteMachine, row.remoteChatId]]))).toEqual({
+      started: ["devbox", "worker-9"],
+      pending: ["devbox", undefined],
+    })
+  })
+
   test("a sub-chat's snapshot names its parent, and a chat of the user's own names none", () => {
     const state = createEmptyState()
     state.projectsById.set("p", { id: "p", localPath: "/tmp/p", title: "P", createdAt: 1, updatedAt: 1 })

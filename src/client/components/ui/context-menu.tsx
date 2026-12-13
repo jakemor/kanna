@@ -26,6 +26,14 @@ function ContextMenu({
   )
 }
 
+/**
+ * Closes the menu an item sits in. For an item that keeps the menu open on
+ * select (`closeOnSelect={false}`) to show a result, then closes it itself.
+ */
+function useCloseContextMenu() {
+  return React.useContext(ContextMenuCloseContext)
+}
+
 const ContextMenuTrigger = ContextMenuPrimitive.Trigger
 
 const ContextMenuContent = React.forwardRef<
@@ -47,8 +55,14 @@ ContextMenuContent.displayName = ContextMenuPrimitive.Content.displayName
 
 const ContextMenuItem = React.forwardRef<
   React.ComponentRef<typeof ContextMenuPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Item>
->(({ className, onSelect, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Item> & {
+    /**
+     * False leaves the menu open after the select, with `preventDefault()`
+     * in `onSelect` to stop Radix closing it too. See `useCloseContextMenu`.
+     */
+    closeOnSelect?: boolean
+  }
+>(({ className, onSelect, closeOnSelect = true, ...props }, ref) => {
   const closeContextMenu = React.useContext(ContextMenuCloseContext)
 
   return (
@@ -60,7 +74,7 @@ const ContextMenuItem = React.forwardRef<
       )}
       onSelect={(event) => {
         onSelect?.(event)
-        closeContextMenu?.()
+        if (closeOnSelect) closeContextMenu?.()
       }}
       {...props}
     />
@@ -86,4 +100,5 @@ export {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  useCloseContextMenu,
 }

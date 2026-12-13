@@ -1,5 +1,6 @@
 import { memo, type HTMLAttributes, type ReactNode, type Ref } from "react"
 import { Archive, RotateCcw, Split } from "lucide-react"
+import { copyChatLink } from "../../../lib/chat-link"
 import { delegatorToggleTitle } from "../../../lib/delegators"
 import { getThreadDetailLabel, type ThreadDetailScope } from "../../../lib/thread-detail-label"
 import type { SidebarThread } from "../../../lib/thread-sections"
@@ -300,6 +301,9 @@ export function ThreadRowMenu({
       onRestore={archived ? () => onRestoreChat(thread.row.chatId) : undefined}
       onRename={() => onRenameChat(thread.row)}
       onShare={() => onShareChat(thread.row.chatId)}
+      // Wherever there is a server to open it: `commands` is absent in the
+      // standalone export, whose page has no chat routes to link to.
+      onCopyLink={commands !== null ? () => copyChatLink(thread.row) : undefined}
       onCopyPath={() => onCopyPath(thread.row.localPath)}
       onOpenInFinder={() => onOpenExternalPath("open_finder", thread.row.localPath)}
       onOpenInEditor={() => onOpenExternalPath("open_editor", thread.row.localPath)}

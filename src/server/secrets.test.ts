@@ -242,6 +242,10 @@ describe("tool descriptions", () => {
     expect(REQUEST_SECRETS_TOOL.description).toContain("never visible to you")
     expect(REQUEST_SECRETS_TOOL.description).toContain("Never try to print")
     expect(REQUEST_SECRETS_TOOL.description).toContain("short title")
+    // Look in the project's env files, by name only, before asking.
+    expect(REQUEST_SECRETS_TOOL.description).toContain(".env.local")
+    expect(REQUEST_SECRETS_TOOL.description).toContain("Read names only, never values")
+    expect(REQUEST_SECRETS_TOOL.description).toContain("Ask only for what's missing")
     // Saving a credential the agent made itself is said where an agent looks
     // for how to handle one: both secret tools, and the session instructions.
     for (const tool of [REQUEST_SECRETS_TOOL, LIST_SECRETS_TOOL]) {

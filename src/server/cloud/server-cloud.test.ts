@@ -318,7 +318,7 @@ describe("server cloud integration", () => {
     await expectNotFound(await post({ host: "tun-m1.kanna.sh", [PROXY_AUTH_HEADER]: "wrong-secret", [PEER_CALLER_HEADER]: "main-mac" }))
     await expectNotFound(await fetch(`${base}${peerPath}`))
     await expectNotFound(await fetch(`${base}/api/peer/anything/else`))
-    await expectNotFound(await post({ ...proxied, [PEER_CALLER_HEADER]: "main-mac" }, `${CLOUD_PEER_TOOLS_PATH}/list_chats`))
+    await expectNotFound(await post({ ...proxied, [PEER_CALLER_HEADER]: "main-mac" }, `${CLOUD_PEER_TOOLS_PATH}/fork_chat`))
   })
 
   test("a machine that is not paired serves no peer tools", async () => {

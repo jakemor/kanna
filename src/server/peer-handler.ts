@@ -39,10 +39,12 @@ import type { ChatChange, ChatCommands } from "./chat-commands"
 import type { CloudRequestClass } from "./cloud/guard"
 import type { CloudIdentity } from "./cloud/identity"
 import type { EventStore } from "./event-store"
-import { ORCHESTRATION_TOOLS } from "./kanna-orchestration-tools"
+import { listChats as LIST_CHATS, ORCHESTRATION_TOOLS, readChat as READ_CHAT } from "./kanna-orchestration-tools"
 import { KannaToolRuntime, type KannaToolDefinition } from "./kanna-tools"
 import type { ChatOrchestrator } from "./orchestrator"
 import { PEER_CALL_KEY_FIELD } from "./peer-client"
+import { linkChatMachine } from "./peer-link-machine"
+import { readCapped } from "./read-capped"
 import { createSecretsInbox, PeerSecretsError, sealSecrets } from "./peer-secrets"
 import type { RemoteLender } from "./secret-chain"
 import { buildSecretsList, type SecretsService } from "./secrets"
@@ -56,6 +58,13 @@ export const PEER_PATH_PREFIX = "/api/peer/"
 /** The same cap kanna.sh's forward route applies, checked again here as the bytes arrive. */
 const MAX_BODY_BYTES = 1024 * 1024
 
+/**
+ * Served for any chat here, not only those the caller started: reading is
+ * what the main machine's user does across the fleet, and a read changes
+ * nothing. Writes and secrets keep the creator scope below.
+ */
+const READ_TOOLS = ["get_context", "list_chats", "read_chat"] as const
+type ReadTool = typeof READ_TOOLS[number]
 const WRITE_TOOLS = ["create_chat", "send_message", "cancel_chat"] as const
 type WriteTool = typeof WRITE_TOOLS[number]
 /** Served here and nowhere else: no agent on this machine has them. `list_secrets` shares a chat tool's name and nothing more. */
@@ -128,31 +137,6 @@ function uuidFrom(seed: string) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
-/** The body, or null when it is over the cap. `Content-Length` is the sender's word, so the bytes are counted. */
-async function readCapped(req: Request): Promise<Uint8Array | null> {
-  if (!req.body) return new Uint8Array()
-  const reader = req.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    total += value.byteLength
-    if (total > MAX_BODY_BYTES) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    chunks.push(value)
-  }
-  const body = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    body.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return body
-}
-
 export interface PeerHandlerDeps {
   store: EventStore
   orchestrator: ChatOrchestrator
@@ -199,21 +183,6 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
   const offered = new Map<string, string[]>()
 
   /**
-   * The machine a link chat stands for. Link chats made by 0.92.0 have no
-   * `peerMachine`, only the title "Peer: <caller>", so those are told by
-   * their id, which a caller's name fixes (`peerLinkChatId`).
-   */
-  function machineOf(chat: { id: string; title: string; peerMachine?: string }) {
-    if (chat.peerMachine) return chat.peerMachine
-    const legacy = /^Peer: (.+)$/.exec(chat.title)?.[1]
-    if (!legacy) return null
-    for (let generation = 0; generation < 8; generation += 1) {
-      if (peerLinkChatId(legacy, generation) === chat.id) return legacy
-    }
-    return null
-  }
-
-  /**
    * This machine's part in `SecretChain`: what a chat here can ask of the
    * machine that sent it work. A pull waits to be read: this machine cannot
    * call that one, which reads the chat every few seconds for as long as it
@@ -221,11 +190,11 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
    * and with none the wait runs out.
    */
   const lender: RemoteLender = {
-    machineOf,
+    machineOf: (chat) => linkChatMachine(chat) ?? null,
     offered: (chatId) => offered.get(chatId) ?? [],
     pull(chatId, keys) {
       const sender = store.getChat(store.getChat(chatId)?.createdByChatId ?? "")
-      const machine = (sender && machineOf(sender)) ?? "The machine that sent this work"
+      const machine = (sender && linkChatMachine(sender)) ?? "The machine that sent this work"
       const id = crypto.randomUUID()
       const waiting = pulls.get(chatId) ?? new Map<string, SecretPull>()
       pulls.set(chatId, waiting)
@@ -317,13 +286,15 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     return pending
   }
 
-  /** Runs one tool as `actorChatId` and answers with its result, or with its error as a 400. */
+  /**
+   * Runs one writing tool as `actorChatId` and answers with its result, or
+   * with its error as a 400. Its call and result go in the link chat's
+   * transcript, the audit log. Reads do not come here.
+   */
   async function runTool(args: {
     name: string
     input: Record<string, unknown>
     actorChatId: string
-    /** Writes go in the link chat's transcript. A read leaves no row. */
-    audit: boolean
     /** Ids for the two audit rows, when a repeat has to find them again. */
     rowIds?: { call: string; result: string }
     orchestration?: ChatOrchestrator
@@ -335,7 +306,6 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
       chatId: args.actorChatId,
       cwd: project?.localPath ?? "",
       emit: async (entry) => {
-        if (!args.audit) return
         const row = args.rowIds
           ? { ...entry, _id: entry.kind === "tool_call" ? args.rowIds.call : args.rowIds.result }
           : entry
@@ -370,7 +340,7 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     // caller reads the chat itself. So it is listed here, where the user of
     // this machine can watch, steer or stop it.
     const create: Record<string, unknown> = { ...input, subchat: false }
-    if (!key) return runTool({ name: "create_chat", input: create, actorChatId, audit: true, extra })
+    if (!key) return runTool({ name: "create_chat", input: create, actorChatId, extra })
 
     const chatId = peerKeyedId("chat", caller, key)
     // A deleted chat keeps its id, in the map or, once the snapshot has
@@ -381,7 +351,6 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
         name: "create_chat",
         input: create,
         actorChatId,
-        audit: true,
         extra,
         // The tool has no field for the new chat's id, and its schema is not
         // this file's to widen. The id is added on the way to the orchestrator.
@@ -400,7 +369,7 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     // now, which finishes the call instead of leaving a chat that never ran.
     if (!chat.hasMessages && store.getQueuedMessages(chat.id).length === 0) {
       const { projectId: _projectId, delegator: _delegator, subchat: _subchat, ...message } = create
-      return runTool({ name: "send_message", input: { ...message, chatId, delivery: "queue" }, actorChatId, audit: true, extra })
+      return runTool({ name: "send_message", input: { ...message, chatId, delivery: "queue" }, actorChatId, extra })
     }
     const summary = orchestrator.readChat({ chatId, limit: 1 }).chat as unknown as Record<string, unknown>
     return { status: 200, body: { ...summary, ...extra(summary) } }
@@ -412,7 +381,7 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
    * their ids come from the key, and a repeat reads them back.
    */
   async function sendMessage(caller: string, input: Record<string, unknown>, key: string | null, actorChatId: string, machine: string): Promise<Answer> {
-    if (!key) return runTool({ name: "send_message", input, actorChatId, audit: true })
+    if (!key) return runTool({ name: "send_message", input, actorChatId })
     const rowIds = { call: peerKeyedId("call", caller, key), result: peerKeyedId("result", caller, key) }
     await store.prepareTranscript(actorChatId)
     const rows = store.getEntriesById(actorChatId, [rowIds.call, rowIds.result])
@@ -432,7 +401,7 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
         body: { error: `${machine} restarted while this message was being delivered, so it may not have arrived. Read the chat before sending it again.` },
       }
     }
-    return runTool({ name: "send_message", input, actorChatId, audit: true, rowIds })
+    return runTool({ name: "send_message", input, actorChatId, rowIds })
   }
 
   /**
@@ -498,9 +467,9 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     if (req.headers.get("origin") !== null) return peerNotFound()
     if (req.method !== "POST" || !url.pathname.startsWith(`${CLOUD_PEER_TOOLS_PATH}/`)) return peerNotFound()
     const name = url.pathname.slice(CLOUD_PEER_TOOLS_PATH.length + 1)
-    if (name !== "get_context" && name !== "read_chat" && !WRITE_TOOLS.includes(name as WriteTool) && !SECRET_TOOLS.includes(name)) return peerNotFound()
+    if (!READ_TOOLS.includes(name as ReadTool) && !WRITE_TOOLS.includes(name as WriteTool) && !SECRET_TOOLS.includes(name)) return peerNotFound()
 
-    const bytes = await readCapped(req)
+    const bytes = await readCapped(req.body, MAX_BODY_BYTES)
     if (!bytes) return peerNotFound()
     let body: Record<string, unknown>
     try {
@@ -562,15 +531,44 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
       return respond(await once(callId, () => createChat(caller, input, key, identity.appOrigin)))
     }
 
-    // Every other tool names a chat, and only one this caller started is its to reach.
+    // Reads call the orchestrator directly, with the tools' own schemas: no
+    // tool runtime to serialize an answer only to parse it back, and no link
+    // chat, which a read must never make.
+    if (name === "list_chats") {
+      const parsed = LIST_CHATS.safeParse(input)
+      if (!parsed.success) return json({ error: parsed.error.message }, 400)
+      const { machine: _target, ...filters } = parsed.data
+      return json(orchestrator.listChats(filters))
+    }
+
+    // Every other tool names a chat. Any chat can be read; only one this
+    // caller started is its to write to, or to trade secrets for.
     const actorChatId = linkChatId(caller)
     const target = typeof input.chatId === "string" ? store.getChat(input.chatId) : null
-    if (!target || target.createdByChatId !== actorChatId) return peerNotFound()
+    if (!target) return peerNotFound()
+    const owned = target.createdByChatId === actorChatId
+    if (!owned && name !== "read_chat") return peerNotFound()
     // The caller reads this chat every few seconds while its turn is writing
     // to it. Loaded through the store's write queue, so a read never catches
     // an entry between its line reaching the file and reaching the cache,
     // which would count it twice and shift every index the caller keeps.
     await store.prepareTranscript(target.id)
+    if (name === "read_chat") {
+      const parsed = READ_CHAT.safeParse(input)
+      if (!parsed.success) return json({ error: parsed.error.message }, 400)
+      const { machine: _target, ...position } = parsed.data
+      // `canWrite`: whether the caller may message or stop this chat. A
+      // caller running the chat's turn stops when it goes false: its link
+      // chat here was deleted, which is how this machine's user cuts it off.
+      const page = { ...orchestrator.readChat(position), canWrite: owned }
+      // Secrets a command in this chat, or in one under it, is waiting on:
+      // this read is how the caller hears of them, for a chat it started and
+      // no other.
+      const waiting = owned ? pulls.get(target.id) : undefined
+      return json(waiting
+        ? { ...page, secretRequests: [...waiting.values()].map(({ id, keys, key }) => ({ id, keys, key })) }
+        : page)
+    }
     if (name === "send_message") {
       return respond(await once(callId, () => sendMessage(caller, input, key, actorChatId, identity.subdomain)))
     }
@@ -582,20 +580,9 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     }
     if (name === "lend_secrets") return respond(lendSecrets(caller, input, target.id, identity.subdomain))
     if (name === "get_secret") return respond(await getSecret(caller, input, actorChatId, target, identity.subdomain))
-    // No key for these. A read changes nothing. A stop of a chat already
-    // stopped changes nothing either, and the caller sends one once and
-    // never again (`peer-turn.ts`).
-    return respond(await runTool({
-      name,
-      input,
-      actorChatId,
-      audit: name !== "read_chat",
-      // Secrets a command in this chat, or in one under it, is waiting on:
-      // this read is how the caller hears of them.
-      ...(name === "read_chat" && pulls.has(target.id) ? {
-        extra: () => ({ secretRequests: [...pulls.get(target.id)!.values()].map(({ id, keys, key }) => ({ id, keys, key })) }),
-      } : {}),
-    }))
+    // No key for this one. A stop of a chat already stopped changes
+    // nothing, and the caller sends one once and never again (`peer-turn.ts`).
+    return respond(await runTool({ name, input, actorChatId }))
   }
 
   return Object.assign(handlePeerRequest, { lender })

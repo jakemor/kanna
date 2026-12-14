@@ -154,6 +154,8 @@ export function fakeControlPlane() {
      */
     lostAnswers: new Map<string, number>(),
     fleetCalls: 0,
+    /** Set to answer the fleet list with this status, as a kanna.sh that is down does. */
+    fleetStatus: null as number | null,
     machines,
     forwards,
     forwardsOf: (tool: string) => forwards.filter((entry) => entry.tool === tool),
@@ -167,6 +169,7 @@ export function fakeControlPlane() {
 
       if (route === "/fleet") {
         plane.fleetCalls += 1
+        if (plane.fleetStatus != null) return new Response("unavailable", { status: plane.fleetStatus })
         const payload: CloudFleetResponse = {
           self: caller.identity.subdomain,
           machines: [...machines.values()].map((machine) => ({

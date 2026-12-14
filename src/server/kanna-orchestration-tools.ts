@@ -41,7 +41,11 @@ const getContext = z.strictObject({
   machine: z.string().optional().describe("One of the names in machines. Returns that machine's projects, providers and models instead of this one's."),
 })
 
-const listChats = z.strictObject({
+/** For list_chats and read_chat. A chat there is read there, as it is: tool calls and all. */
+const READ_MACHINE_DESCRIPTION = "Another of the user's machines, a name from get_context's machines: reads its chats, every one, not only those started from here."
+
+export const listChats = z.strictObject({
+  machine: z.string().optional().describe(READ_MACHINE_DESCRIPTION),
   projectId: z.string().optional().describe("Only chats in this project."),
   query: z.string().optional().describe("Text to find in titles and each chat's latest messages."),
   status: z.enum(["idle", "running", "needs_input", "waiting_on_subagent", "waiting_on_subchats", "completed", "failed", "cancelled"]).optional()
@@ -52,8 +56,9 @@ const listChats = z.strictObject({
   offset: z.number().int().min(0).optional(),
 })
 
-const readChat = z.strictObject({
+export const readChat = z.strictObject({
   chatId: z.string(),
+  machine: z.string().optional().describe(`${READ_MACHINE_DESCRIPTION} chatId is then that machine's id for the chat.`),
   after: z.number().int().min(-1).optional().describe("Entries after this index, oldest first. -1 reads from the start."),
   before: z.number().int().min(0).optional().describe("The latest entries before this index."),
   textOffset: z.number().int().min(0).optional().describe("With after: start the first entry at this character. next sets it to finish a cut entry."),
@@ -193,18 +198,22 @@ export const ORCHESTRATION_TOOLS: readonly KannaToolDefinition[] = [
   },
   {
     name: "list_chats",
-    description: "List Kanna chats, newest first, with each one's status. Covers every project unless projectId is given.",
+    description: "List Kanna chats, newest first, with each one's status. Covers every project unless projectId is given. With machine, another machine's chats.",
     schema: listChats,
     async execute(input, context) {
-      return reply(orchestration(context).listChats(listChats.parse(input)))
+      const { machine, ...filters } = listChats.parse(input)
+      if (machine !== undefined) return reply(await orchestration(context).listMachineChats(machine, filters))
+      return reply(orchestration(context).listChats(filters))
     },
   },
   {
     name: "read_chat",
-    description: "Read a chat: its status, sub-chats, queue and transcript. Entries come whole, up to 50,000 characters a call. One longer than what is left is cut, marked truncated, and finished by passing next back. Each entry has an index. With no position given, returns the latest entries. after reads forward from an index, before reads back from one, and lastTurns keeps to the latest turns (1 is the last turn). kinds filters entries: the default is what was said (prompts, reports, the agent's text, failures and stops); [\"reply\"] is just the agent's final reply in each turn; add tool_call and tool_result for tool inputs and outputs. next and earlier, when present, are the arguments for the page after and the page before.",
+    description: "Read a chat: its status, sub-chats, queue and transcript. Entries come whole, up to 50,000 characters a call. One longer than what is left is cut, marked truncated, and finished by passing next back. Each entry has an index. With no position given, returns the latest entries. after reads forward from an index, before reads back from one, and lastTurns keeps to the latest turns (1 is the last turn). kinds filters entries: the default is what was said (prompts, reports, the agent's text, failures and stops); [\"reply\"] is just the agent's final reply in each turn; add tool_call and tool_result for tool inputs and outputs. next and earlier, when present, are the arguments for the page after and the page before. A chat running on another machine is read there; with machine, any chat on that machine.",
     schema: readChat,
     async execute(input, context) {
-      return reply(orchestration(context).readChat(readChat.parse(input)))
+      const { machine, ...position } = readChat.parse(input)
+      if (machine !== undefined) return reply(await orchestration(context).readMachineChat(machine, position))
+      return reply(await orchestration(context).readChatForAgent(position))
     },
   },
   {

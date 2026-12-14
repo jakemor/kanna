@@ -95,9 +95,9 @@ describe("refusals", () => {
     await expectNotFound(call(machine, "get_context", {}, { headers: { origin: machine.identity.appOrigin } }))
   })
 
-  test("a tool outside the five, another method, or another path under the prefix is not found", async () => {
+  test("a tool outside the ones served, another method, or another path under the prefix is not found", async () => {
     const machine = await worker()
-    for (const tool of ["list_chats", "fork_chat", "update_chat", "set_schedule", "request_secrets", "GET_CONTEXT", "get_context/extra", ""]) {
+    for (const tool of ["fork_chat", "update_chat", "set_schedule", "request_secrets", "GET_CONTEXT", "get_context/extra", ""]) {
       await expectNotFound(call(machine, tool))
     }
     await expectNotFound(call(machine, "get_context", {}, { method: "GET" }))
@@ -326,36 +326,63 @@ describe("scope", () => {
     expect(read.entries).toMatchObject([{ kind: "assistant_text", text: "Build fixed." }])
   })
 
-  test("a chat the caller did not start is not found: the user's own, and the link chat itself", async () => {
+  test("a chat the caller did not start can be read, and not written to: the user's own, and the link chat itself", async () => {
     const machine = await worker()
     const own = await machine.userChat("the user's own work")
     await ok(call(machine, "create_chat", createInput(machine)))
-    for (const chatId of [own, peerLinkChatId(CALLER, 0), "no-such-chat"]) {
-      await expectNotFound(call(machine, "read_chat", { chatId }))
+    for (const chatId of [own, peerLinkChatId(CALLER, 0)]) {
+      await ok(call(machine, "read_chat", { chatId }))
       await expectNotFound(call(machine, "send_message", { chatId, message: "hello", title: "Hello", delivery: "queue" }))
       await expectNotFound(call(machine, "cancel_chat", { chatId }))
+      await expectNotFound(call(machine, "get_secret", { chatId, key: "API_KEY", sealTo: "x" }))
+      await expectNotFound(call(machine, "offer_secrets", { chatId, names: ["API_KEY"] }))
     }
+    const read = await ok<{ entries: Array<{ kind: string; text: string }> }>(call(machine, "read_chat", { chatId: own, after: -1 }))
+    expect(read.entries).toMatchObject([{ kind: "user_prompt", text: "the user's own work" }])
+    await expectNotFound(call(machine, "read_chat", { chatId: "no-such-chat" }))
     await expectNotFound(call(machine, "read_chat", {}))
     await expectNotFound(call(machine, "read_chat", { chatId: 7 }))
-    // Nothing reached the user's chat.
+    // A bad position is the schema's 400, as from the tool.
+    expect((await call(machine, "read_chat", { chatId: own, limit: 0 })).status).toBe(400)
+    // Nothing reached the user's chat, and the reads left no audit row.
     expect(machine.prompts(own)).toHaveLength(1)
     expect(machine.codex.hasOpenTurn(own)).toBe(true)
+    expect(machine.entries(peerLinkChatId(CALLER, 0)).map((entry) => entry.kind)).toEqual(["tool_call", "tool_result"])
   })
 
-  test("a chat another caller started is not found", async () => {
+  test("a read makes no link chat", async () => {
+    const machine = await worker()
+    const own = await machine.userChat("the user's own work")
+    await ok(call(machine, "read_chat", { chatId: own }))
+    await ok(call(machine, "list_chats", {}))
+    expect(machine.store.state.chatsById.has(peerLinkChatId(CALLER, 0))).toBe(false)
+  })
+
+  test("list_chats lists every chat here, with no link chat needed", async () => {
+    const machine = await worker()
+    const own = await machine.userChat("the user's own work")
+    const listed = await ok<{ total: number; chats: Array<{ chatId: string }> }>(call(machine, "list_chats", {}))
+    expect(listed.chats.map((chat) => chat.chatId)).toEqual([own])
+    const theirs = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine), { caller: "other-main" }))
+    const again = await ok<{ chats: Array<{ chatId: string }> }>(call(machine, "list_chats", { query: "Fix" }))
+    expect(again.chats.map((chat) => chat.chatId)).toContain(theirs.chatId)
+    expect((await call(machine, "list_chats", { limit: 1000 })).status).toBe(400)
+  })
+
+  test("a chat another caller started can be read, and not written to", async () => {
     const machine = await worker()
     const theirs = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine), { caller: "other-main" }))
     await ok(call(machine, "create_chat", createInput(machine)))
-    await expectNotFound(call(machine, "read_chat", { chatId: theirs.chatId }))
+    await ok(call(machine, "read_chat", { chatId: theirs.chatId }))
     await expectNotFound(call(machine, "cancel_chat", { chatId: theirs.chatId }))
-    await ok(call(machine, "read_chat", { chatId: theirs.chatId }, { caller: "other-main" }))
+    await ok(call(machine, "cancel_chat", { chatId: theirs.chatId }, { caller: "other-main" }))
   })
 
-  test("a chat that a chat of the caller's started on its own is not the caller's to reach", async () => {
+  test("a chat that a chat of the caller's started on its own can be read, and not written to", async () => {
     const machine = await worker()
     const created = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine)))
     const grandchild = await machine.orchestrator.createChat(created.chatId, { message: "a part of it", title: "A part" })
-    await expectNotFound(call(machine, "read_chat", { chatId: grandchild.chatId }))
+    await ok(call(machine, "read_chat", { chatId: grandchild.chatId }))
     await expectNotFound(call(machine, "send_message", { chatId: grandchild.chatId, message: "hi", title: "A part", delivery: "queue" }))
   })
 
@@ -627,10 +654,11 @@ describe("the link chat", () => {
     const oldLink = peerLinkChatId(CALLER, 0)
     await machine.commands.delete(oldLink)
 
-    // The chat it started lives on for this machine's user, out of the caller's reach.
+    // The chat it started lives on for this machine's user, out of the
+    // caller's reach to write to. It can still be read, as any chat here can.
     expect(machine.store.getChat(first.chatId)).not.toBeNull()
-    await expectNotFound(call(machine, "read_chat", { chatId: first.chatId }))
     await expectNotFound(call(machine, "cancel_chat", { chatId: first.chatId }))
+    await expectNotFound(call(machine, "send_message", { chatId: first.chatId, message: "hi", title: "Before", delivery: "queue" }))
 
     const second = await ok<{ chatId: string }>(call(machine, "create_chat", createInput(machine, { title: "After" })))
     const newLink = peerLinkChatId(CALLER, 1)
@@ -638,10 +666,10 @@ describe("the link chat", () => {
     expect(newLink).not.toBe(oldLink)
     expect(machine.store.getChat(newLink)).toMatchObject({ title: CALLER, peerMachine: CALLER })
     expect(machine.store.getChat(second.chatId)?.createdByChatId).toBe(newLink)
-    await ok(call(machine, "read_chat", { chatId: second.chatId }))
-    await expectNotFound(call(machine, "read_chat", { chatId: first.chatId }))
+    await ok(call(machine, "cancel_chat", { chatId: second.chatId }))
+    await expectNotFound(call(machine, "cancel_chat", { chatId: first.chatId }))
     // Only the new one's transcript got the row.
-    expect(machine.entries(newLink).map((entry) => entry.kind)).toEqual(["tool_call", "tool_result"])
+    expect(machine.entries(newLink).map((entry) => entry.kind)).toEqual(["tool_call", "tool_result", "tool_call", "tool_result"])
   })
 
   test("a deleted link chat stays deleted after the store compacts and the server restarts", async () => {
@@ -660,11 +688,11 @@ describe("the link chat", () => {
     const rebooted = await startMachine(plane, "studio", { dataDir: machine.dataDir, projectDir: machine.projectDir })
     cleanups.push(async () => rebooted.stop())
 
-    await expectNotFound(call(rebooted, "read_chat", { chatId: first.chatId }))
+    await expectNotFound(call(rebooted, "cancel_chat", { chatId: first.chatId }))
     const second = await ok<{ chatId: string }>(call(rebooted, "create_chat", createInput(rebooted, { title: "After" })))
     expect(rebooted.store.getChat(second.chatId)?.createdByChatId).toBe(peerLinkChatId(CALLER, 1))
     expect(rebooted.store.state.chatsById.has(peerLinkChatId(CALLER, 0))).toBe(false)
-    await expectNotFound(call(rebooted, "read_chat", { chatId: first.chatId }))
+    await expectNotFound(call(rebooted, "cancel_chat", { chatId: first.chatId }))
   })
 
   test("each caller has its own, with an id that is a chat id the store accepts", () => {
@@ -740,7 +768,10 @@ describe("secrets, for chats the caller started", () => {
     expect(await requests(machine, chatId)).toHaveLength(1)
     expect(await requests(machine, other)).toEqual([])
     expect(await requests(machine, theirs, "other-main")).toEqual([])
-    await expectNotFound(call(machine, "read_chat", { chatId }, { caller: "other-main" }))
+    // Another caller may read the chat, and is never shown its requests.
+    expect(await requests(machine, chatId, "other-main")).toEqual([])
+    const read = await ok<Record<string, unknown>>(call(machine, "read_chat", { chatId }, { caller: "other-main" }))
+    expect(read).not.toHaveProperty("secretRequests")
   })
 
   test("an answer for another chat, under other names, changed on the way or sealed by another machine is refused", async () => {

@@ -92,6 +92,10 @@ interface ReadPage {
     totalChars?: number
   }>
   next?: Record<string, unknown>
+  /** How far the read looked, past entries of kinds not asked for. Absent from workers before it. */
+  scannedThrough?: number
+  /** False when this machine may no longer write to the chat. Absent from workers before it. */
+  canWrite?: boolean
   /** Secrets a command in the chat, or in one under it, is waiting on. See `lendRequested`. */
   secretRequests?: unknown
 }
@@ -266,6 +270,9 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
         let partial = null as { index: number; text: string } | null
         for (;;) {
           const page = await call("read_chat", { chatId: at.chatId, ...request }) as ReadPage
+          // Any chat there can be read, so a read no longer fails when the
+          // worker's user cuts this machine off; the answer says it instead.
+          if (page.canWrite === false) throw new Error(`${remote.machine} cut this machine off from the chat there: its link to this machine was deleted.`)
           for (const entry of page.entries ?? []) {
             let text = entry.text
             if (entry.truncated) {
@@ -288,6 +295,11 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
             token(at)
           }
           await lendRequested(page.secretRequests, at.chatId)
+          // Past the tool rows the read skipped, so the next poll starts after them.
+          if (!page.next && typeof page.scannedThrough === "number" && page.scannedThrough > at.cursor) {
+            at.cursor = page.scannedThrough
+            token(at)
+          }
           if (!page.next) return page.chat?.status ?? "idle"
           request = page.next
         }

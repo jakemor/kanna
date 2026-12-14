@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { fakeControlPlane, startMachine, until, type FakeControlPlane, type TestMachine } from "./__fixtures__/peer-machines"
 import { KannaToolRuntime } from "./kanna-tools"
-import { NOT_MAIN_ERROR } from "./peer-client"
+import { FLEET_UNAVAILABLE_ERROR, NOT_MAIN_ERROR } from "./peer-client"
 import { peerLinkChatId } from "./peer-handler"
 import { parsePeerSessionToken } from "./peer-turn"
 import { resumeInterruptedTurns } from "./resume-turns"
@@ -147,6 +147,77 @@ describe("who may delegate", () => {
     await expect(main.orchestrator.createChat(root, { ...base, machine: "studio", projectId: worker.project.id, subchat: false })).rejects.toThrow("always a sub-chat")
     expect(plane.forwards).toEqual([])
     expect(main.store.state.chatsById.size).toBe(1)
+  })
+})
+
+describe("reading another machine's chats", () => {
+  function tools(machine: TestMachine, chatId: string) {
+    const runtime = new KannaToolRuntime({
+      chatId,
+      cwd: machine.project.localPath,
+      emit: async () => {},
+      requestInput: async () => ({}),
+      orchestration: machine.orchestrator,
+    })
+    return async (name: string, input: Record<string, unknown>) => {
+      const result = await runtime.execute(name, input)
+      if (result.isError) throw new Error(result.content[0]!.text)
+      return JSON.parse(result.content[0]!.text) as Record<string, unknown>
+    }
+  }
+
+  test("list_chats and read_chat with machine reach every chat there, the user's own included, and make no link chat", async () => {
+    const { plane, main, worker } = await account()
+    const own = await worker.userChat()
+    const call = tools(main, await main.userChat())
+
+    const listed = await call("list_chats", { machine: "studio" })
+    expect(listed.machine).toBe("studio")
+    expect((listed.chats as Array<{ chatId: string }>).map((chat) => chat.chatId)).toEqual([own])
+
+    const read = await call("read_chat", { machine: "studio", chatId: own, after: -1 })
+    expect(read).toMatchObject({ machine: "studio", chat: { chatId: own } })
+    expect((read.entries as Array<{ kind: string }>).map((entry) => entry.kind)).toContain("user_prompt")
+
+    expect(worker.store.state.chatsById.has(peerLinkChatId("main-mac", 0))).toBe(false)
+    expect(plane.forwards.map((entry) => entry.tool)).toEqual(["list_chats", "read_chat"])
+    await expect(call("read_chat", { machine: "studio", chatId: "no-such-chat" })).rejects.toThrow("studio has no chat no-such-chat")
+  })
+
+  test("a machine on a Kanna from before is told to update, and asked nothing", async () => {
+    const { plane, main } = await account()
+    const old = await startMachine(plane, "old-laptop", { peerApi: 1 })
+    cleanups.push(old.cleanup)
+    const call = tools(main, await main.userChat())
+    await expect(call("list_chats", { machine: "old-laptop" })).rejects.toThrow("Update Kanna on old-laptop")
+    await expect(call("read_chat", { machine: "old-laptop", chatId: "x" })).rejects.toThrow("Update Kanna on old-laptop")
+    expect(plane.forwards).toEqual([])
+  })
+
+  test("read_chat of a chat running on another machine reads it there, and what this machine kept when it cannot", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { root, chatId, workerChatId } = await delegated(setup)
+    const call = tools(main, root)
+
+    const read = await call("read_chat", { chatId, after: -1 })
+    expect(read).toMatchObject({ machine: "studio", remoteChatId: workerChatId, chat: { chatId: workerChatId } })
+    expect((read.entries as Array<{ kind: string; text: string }>)[0]).toMatchObject({ kind: "user_prompt", text: "fix the build" })
+    expect(plane.forwardsOf("read_chat").some((entry) => (entry.body as { chatId?: string }).chatId === workerChatId)).toBe(true)
+
+    worker.codex.finish(workerChatId, "Done.")
+    plane.forwardStatus = 503
+    const kept = await call("read_chat", { chatId, after: -1 })
+    expect(kept.remoteUnavailable).toContain("studio could not be read")
+    expect(kept.chat).toMatchObject({ chatId })
+  })
+
+  test("a kanna.sh that cannot be reached is said so, not that this machine is not main", async () => {
+    const { plane, main } = await account()
+    plane.fleetStatus = 503
+    await expect(main.orchestrator.getMachineContext("studio")).rejects.toThrow(FLEET_UNAVAILABLE_ERROR)
+    plane.fleetStatus = null
+    expect(await main.orchestrator.getMachineContext("studio")).toMatchObject({ machine: "studio" })
   })
 })
 
@@ -516,7 +587,7 @@ describe("when the worker or the account changes under it", () => {
     const { chatId } = await delegated(setup)
     await worker.commands.delete(peerLinkChatId("main-mac", 0))
     await until(() => main.orchestrator.readChat({ chatId }).chat.status === "failed", "the turn ending")
-    expect(String((main.entries(chatId).at(-1) as { result: string }).result)).toContain("the chat there is gone")
+    expect(String((main.entries(chatId).at(-1) as { result: string }).result)).toContain("cut this machine off")
   })
 })
 

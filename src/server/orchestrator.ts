@@ -15,7 +15,7 @@ import type { ChatChange, ChatCommands } from "./chat-commands"
 import type { EventStore } from "./event-store"
 import type { ChatRecord, ChatRemote } from "./events"
 import { renderToolResultContent } from "./handoff"
-import { NOT_MAIN_ERROR, PeerCallError, type PeerClient } from "./peer-client"
+import { FLEET_UNAVAILABLE_ERROR, NOT_MAIN_ERROR, PeerCallError, type PeerClient } from "./peer-client"
 import { createSecretsInbox } from "./peer-secrets"
 import { parsePeerSessionToken } from "./peer-turn"
 import type { SecretsService } from "./secrets"
@@ -894,13 +894,90 @@ export class ChatOrchestrator {
    * on from machine to machine: a worker is never main.
    */
   private async requireTarget(name: string) {
+    return (await this.requireTargetEntry(name)).subdomain
+  }
+
+  private async requireTargetEntry(name: string) {
     const fleet = await this.peer?.fleet()
+    // Not knowing is not the same as not being main, and the agent should
+    // try again rather than tell the user to change main.
+    if (fleet?.unavailable) throw new Error(FLEET_UNAVAILABLE_ERROR)
     if (!fleet?.isMain) throw new Error(NOT_MAIN_ERROR)
     const machine = name.trim().toLowerCase()
-    if (!fleet.targets.some((entry) => entry.subdomain === machine)) {
+    const entry = fleet.targets.find((target) => target.subdomain === machine)
+    if (!entry) {
       throw new Error(`"${name}" is not a machine this one can delegate to. get_context lists the machines.`)
     }
-    return machine
+    return entry
+  }
+
+  /**
+   * A target that serves reads of any of its chats (peerApi 2). An older one
+   * serves only the chats this machine started there, and has no
+   * `list_chats`, so it is told apart before the call rather than by a 404
+   * that could as well mean the chat is gone.
+   */
+  private async requireReadableTarget(name: string) {
+    const entry = await this.requireTargetEntry(name)
+    if ((entry.peerApi ?? 0) < 2) {
+      throw new Error(`${entry.subdomain} runs a Kanna from before its chats could be listed or read from another machine. Update Kanna on ${entry.subdomain}.`)
+    }
+    return entry.subdomain
+  }
+
+  /** `list_chats` with `machine`: that machine's chats, all of them, as it lists them. */
+  async listMachineChats(name: string, input: Omit<Parameters<ChatOrchestrator["listChats"]>[0], "machine">) {
+    const machine = await this.requireReadableTarget(name)
+    try {
+      return { machine, ...(await this.peer!.callPeer(machine, "list_chats", input) as Record<string, unknown>) }
+    } catch (error) {
+      // Reported as new enough and serving no such tool: a heartbeat from
+      // before a downgrade. The same words as the check above.
+      if (error instanceof PeerCallError && error.status === 404) {
+        throw new Error(`${machine} runs a Kanna from before its chats could be listed from another machine. Update Kanna on ${machine}.`)
+      }
+      throw error
+    }
+  }
+
+  /** `read_chat` with `machine`: any chat on that machine, read there. */
+  async readMachineChat(name: string, input: Parameters<ChatOrchestrator["readChat"]>[0]) {
+    const machine = await this.requireReadableTarget(name)
+    return this.callRead(machine, input)
+  }
+
+  private async callRead(machine: string, input: Parameters<ChatOrchestrator["readChat"]>[0]) {
+    try {
+      return { machine, ...(await this.peer!.callPeer(machine, "read_chat", input) as Record<string, unknown>) }
+    } catch (error) {
+      if (error instanceof PeerCallError && error.status === 404) {
+        throw new Error(`${machine} has no chat ${input.chatId}.`)
+      }
+      throw error
+    }
+  }
+
+  /**
+   * `read_chat` as an agent calls it. A chat whose work runs on another
+   * machine holds only its replies here (`peer-turn.ts`), so its transcript
+   * is read there, tool calls and all. While that machine cannot be reached,
+   * what this machine kept is the answer, and says so.
+   */
+  async readChatForAgent(input: Parameters<ChatOrchestrator["readChat"]>[0]) {
+    const chat = this.requireChat(input.chatId)
+    const remoteChatId = chat.remote ? parsePeerSessionToken(chat.sessionToken)?.chatId : undefined
+    if (!chat.remote || !remoteChatId) return this.readChat(input)
+    try {
+      // The creator scope lets any worker answer this one: this machine started the chat.
+      const machine = await this.requireTarget(chat.remote.machine)
+      return { ...(await this.callRead(machine, { ...input, chatId: remoteChatId })), remoteChatId }
+    } catch (error) {
+      if (error instanceof PeerCallError && error.final) throw error
+      return {
+        ...this.readChat(input),
+        remoteUnavailable: `${chat.remote.machine} could not be read (${error instanceof Error ? error.message : String(error)}), so this is what this machine kept of the chat: its replies, not its tool calls.`,
+      }
+    }
   }
 
   /** `list_secrets` with `machine`: the names of that machine's secrets, by project. It sends no value. */
@@ -1081,10 +1158,13 @@ export class ChatOrchestrator {
     const { candidates } = selected
     const page = forward ? candidates.slice(0, limit) : candidates.slice(-limit)
 
-    // Tool bodies live in the sidecar. One read for the whole page.
-    const toolIds = page.filter((row) => row.kind === "tool_call" || row.kind === "tool_result").map((row) => row.entry._id)
-    const whole = new Map(this.store.getEntriesById(chat.id, toolIds).map((entry) => [entry._id, entry]))
-    const textOf = (row: ReadableRow) => readableText(whole.get(row.entry._id) ?? row.entry)
+    // Tool bodies live in the sidecar, read one row at a time as the budget
+    // reaches it: a page can stop at its first entry, and reading every
+    // body up front fetched up to `limit` of them for nothing.
+    const textOf = (row: ReadableRow) => {
+      if (row.kind !== "tool_call" && row.kind !== "tool_result") return readableText(row.entry)
+      return readableText(this.store.getEntriesById(chat.id, [row.entry._id])[0] ?? row.entry)
+    }
 
     let budget = READ_TOTAL_TEXT_LIMIT
     const entries: ReadChatEntry[] = []
@@ -1122,6 +1202,15 @@ export class ChatOrchestrator {
     const earlier: ReadChatPosition | undefined = first && candidates.some((row) => row.index < first.index)
       ? { before: first.index, ...filters }
       : undefined
+    // Read forward to the end with nothing left over: every entry up to here
+    // was looked at, matched or not. A caller that keeps a cursor moves it
+    // here, so a long run of tool rows it does not ask for is not walked
+    // again on its next read. Not for "reply": whether text at the end is a
+    // reply depends on what comes after it.
+    const scanned = upper - 1
+    const scannedThrough = forward && !next && !kinds.has("reply") && scanned > (last?.index ?? input.after!)
+      ? scanned
+      : undefined
 
     return {
       chat: this.summarize(chat),
@@ -1139,6 +1228,7 @@ export class ChatOrchestrator {
       transcriptEntries: total,
       ...(next ? { next } : {}),
       ...(earlier ? { earlier } : {}),
+      ...(scannedThrough !== undefined ? { scannedThrough } : {}),
     }
   }
 

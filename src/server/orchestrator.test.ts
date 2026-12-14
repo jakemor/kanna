@@ -1006,6 +1006,42 @@ describe("reading a chat", () => {
     expect(orchestrator.readChat({ chatId: child, kinds: ["user_prompt"] }).entries.map((entry) => entry.text)).toEqual(["write the file", "now test it"])
   })
 
+  test("tool bodies are read from the sidecar only for the entries the page reaches", async () => {
+    const context = await setup()
+    const { orchestrator, codex, userChat, store } = context
+    const root = await userChat()
+    const child = await orchestrator.createChat(root, { message: "write three files" })
+    for (const id of ["a", "b", "c"]) {
+      codex.emit(child.chatId, timestamped({ kind: "tool_call", tool: { kind: "tool", toolKind: "write_file", toolName: "Write", toolId: id, input: { filePath: `${id}.ts`, content: id.repeat(30_000) } } } as TranscriptEntry))
+    }
+    codex.finish(child.chatId, "Written.")
+    await until(() => orchestrator.readChat({ chatId: child.chatId }).chat.status === "completed")
+    const asked: string[] = []
+    const original = store.getEntriesById.bind(store)
+    store.getEntriesById = ((chatId: string, ids: string[]) => {
+      asked.push(...ids)
+      return original(chatId, ids)
+    }) as typeof store.getEntriesById
+    const read = orchestrator.readChat({ chatId: child.chatId, after: -1, kinds: ["tool_call"] })
+    // The first fits, the second does not and ends the page; the third is never read.
+    expect(read.entries).toHaveLength(1)
+    expect(asked).toHaveLength(2)
+  })
+
+  test("a read forward to the end says how far it looked, past entries it did not return", async () => {
+    const { orchestrator, child } = await chatWithHistory()
+    const total = orchestrator.readChat({ chatId: child }).transcriptEntries
+    const none = orchestrator.readChat({ chatId: child, after: -1, kinds: ["interrupted"] })
+    expect(none.entries).toEqual([])
+    expect(none.scannedThrough).toBe(total - 1)
+    // From there, nothing new: nothing further to say.
+    expect(orchestrator.readChat({ chatId: child, after: total - 1, kinds: ["interrupted"] })).not.toHaveProperty("scannedThrough")
+    // A page with more to come has next instead.
+    expect(orchestrator.readChat({ chatId: child, after: -1, limit: 1 })).not.toHaveProperty("scannedThrough")
+    // Whether text at the end is a reply depends on what comes after, so "reply" never skips.
+    expect(orchestrator.readChat({ chatId: child, after: -1, kinds: ["reply"] })).not.toHaveProperty("scannedThrough")
+  })
+
   test("position: the latest page, after, before, the last turn, and pages that link to each other", async () => {
     const { orchestrator, child } = await chatWithHistory()
     const all = orchestrator.readChat({ chatId: child }).entries

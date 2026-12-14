@@ -180,6 +180,13 @@ export interface CloudWsEndpointResponse {
   /** Short-lived token to append as `?token=`; present when wsUrl is set. */
   connectToken?: string
   expiresInMs?: number
+  /**
+   * Set by a machine with peerApi >= 2 when the control plane asked for the
+   * token on the main machine's behalf (PEER_CALLER_HEADER): the caller the
+   * token is bound to. Such a token opens a read-only socket. Its absence
+   * means a full browser token, which the control plane never passes on.
+   */
+  peerCaller?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -246,8 +253,14 @@ export interface CloudLocalFleetResponse {
 /**
  * The version of the machine-served peer tools (CLOUD_PEER_TOOLS_PATH). A
  * machine that serves them sends it in every heartbeat.
+ *
+ * 2: `list_chats`, `read_chat` of any chat, and the read-only peer socket
+ * (CloudPeerWsEndpointResponse).
  */
-export const PEER_API_VERSION = 1
+export const PEER_API_VERSION = 2
+
+/** The peerApi a machine must report before the control plane mints a peer socket for it. */
+export const PEER_SOCKET_MIN_API = 2
 
 /**
  * Machine-served: `POST {CLOUD_PEER_TOOLS_PATH}/<tool>` runs one chat tool for
@@ -272,6 +285,36 @@ export const PEER_CALLER_HEADER = "x-kanna-peer-caller"
  *
  * 401 = revoked. 403 with `code: CLOUD_PEER_NOT_MAIN` = the caller is not the
  * main machine. 404 = no such target for this caller. 413 = body over 1 MB.
- * 503 = target offline.
+ * 503 = target offline. 502 with `code: CLOUD_PEER_BAD_ANSWER` = the target
+ * answered with something the control plane will not pass on (a redirect);
+ * a retry cannot help. Any other 502 is the way there, and may pass.
  */
 export const CLOUD_PEER_NOT_MAIN = "not_main"
+
+/** The `code` on the control plane's own 502 for a target's unusable answer. See above. */
+export const CLOUD_PEER_BAD_ANSWER = "bad_answer"
+
+/**
+ * `POST {controlUrl}/peer/<subdomain>/ws-endpoint` with `Authorization:
+ * Bearer <machineToken>`, no body: a connect token for a read-only WebSocket
+ * on another machine of the account, for the main machine only, and only for
+ * a target whose last heartbeat carried peerApi >= PEER_SOCKET_MIN_API.
+ *
+ * The control plane asks the target's CLOUD_WS_ENDPOINT_PATH with its proxy
+ * secret and PEER_CALLER_HEADER, requires the answer's `peerCaller` to name
+ * the caller, and passes on only the token and its lifetime. `wsUrl` is
+ * built by the control plane from the target's own tunnel or dev-box origin,
+ * never taken from the target. The caller dials it with no credential of
+ * its own.
+ *
+ * The same refusals as the tools route, plus 502 with CLOUD_PEER_BAD_ANSWER
+ * when the target did not confirm a peer-scoped token.
+ */
+export interface CloudPeerWsEndpointResponse {
+  /** `wss://<target host>/ws`. Append `?token=<connectToken>`. */
+  wsUrl: string
+  connectToken: string
+  expiresInMs: number
+  /** The caller the token is bound to: the main machine's subdomain. */
+  peerCaller: string
+}

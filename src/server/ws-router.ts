@@ -31,6 +31,7 @@ import type { ProviderAuthManager } from "./provider-auth"
 import type { UpdateManager } from "./update-manager"
 import type { UsageLimitsManager } from "./usage-limits"
 import { deriveChatSnapshot, deriveChatTouchedFiles, deriveLocalProjectsSnapshot, deriveSidebarData } from "./read-models"
+import { initialChatWindowStart, sliceChatWindow } from "./chat-window-route"
 import type {
   AppSettingsSnapshot,
   ChatSnapshot,
@@ -745,18 +746,9 @@ export function createWsRouter({
     const starts = ensureChatWindowStarts(ws)
     const existing = starts.get(subscriptionId)
     if (existing !== undefined) return existing
-    const start = store.getChat(chatId)
-      ? store.getInitialTranscriptWindowStart(chatId, transcriptWindowAssistantMessages())
-      : 0
+    const start = initialChatWindowStart(store, chatId, transcriptWindowAssistantMessages())
     starts.set(subscriptionId, start)
     return start
-  }
-
-  /** Cut a full-transcript snapshot down to what starts at `windowStart`. */
-  function sliceChatWindow(data: ChatSnapshot, windowStart: number): ChatSnapshot {
-    const offset = Math.max(0, Math.min(windowStart - data.startIndex, data.messages.length))
-    if (offset === 0) return data
-    return { ...data, messages: data.messages.slice(offset), startIndex: data.startIndex + offset }
   }
 
   /**

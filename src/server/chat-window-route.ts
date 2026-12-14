@@ -13,10 +13,10 @@ import { deriveChatSnapshot } from "./read-models"
  * first, then subscribes with `cachedSpan` set to the window it holds, so
  * the socket only sends the tail.
  *
- * The window arithmetic mirrors `getChatWindowStart` and `sliceChatWindow`
- * in ws-router.ts: the start comes from the store (the transcript-window
- * setting, widened to reach the read anchor), and the full snapshot is
- * cut down to what begins there. Keep the two in step.
+ * The window is the one a socket starts with (`initialChatWindowStart` and
+ * `sliceChatWindow`, which ws-router.ts uses too): the start comes from the
+ * store (the transcript-window setting, widened to reach the read anchor),
+ * and the full snapshot is cut down to what begins there.
  */
 export interface ChatWindowRouteDeps {
   store: Pick<EventStore, "state" | "getChat" | "getClientTranscript" | "getInitialTranscriptWindowStart"> & Partial<Pick<EventStore, "prepareTranscript">>
@@ -35,12 +35,26 @@ export interface ChatWindowRouteDeps {
 
 export const CHAT_WINDOW_ROUTE_PATTERN = /^\/api\/chats\/([^/]+)\/window$/
 
+/** Where a new subscription's window on a chat starts. 0 for a chat that is gone. */
+export function initialChatWindowStart(
+  store: Pick<EventStore, "getChat" | "getInitialTranscriptWindowStart">,
+  chatId: string,
+  assistantMessages: number,
+) {
+  return store.getChat(chatId) ? store.getInitialTranscriptWindowStart(chatId, assistantMessages) : 0
+}
+
+/** Cut a snapshot down to what starts at `windowStart`. */
+export function sliceChatWindow(data: ChatSnapshot, windowStart: number): ChatSnapshot {
+  const offset = Math.max(0, Math.min(windowStart - data.startIndex, data.messages.length))
+  if (offset === 0) return data
+  return { ...data, messages: data.messages.slice(offset), startIndex: data.startIndex + offset }
+}
+
 /** The window a socket with no cache gets, or null for a chat that is gone. */
 export function readChatWindow(chatId: string, deps: ChatWindowRouteDeps): ChatSnapshot | null {
   const { store, agent, appSettings } = deps
-  const windowStart = store.getChat(chatId)
-    ? store.getInitialTranscriptWindowStart(chatId, appSettings.getSnapshot().transcript.windowAssistantMessages)
-    : 0
+  const windowStart = initialChatWindowStart(store, chatId, appSettings.getSnapshot().transcript.windowAssistantMessages)
   const full = deriveChatSnapshot(
     store.state,
     agent.getChatStatuses?.() ?? agent.getActiveStatuses(),
@@ -50,10 +64,7 @@ export function readChatWindow(chatId: string, deps: ChatWindowRouteDeps): ChatS
     agent.getSubagents?.(chatId),
     agent.getWaitingOn?.(chatId)
   )
-  if (!full) return null
-  const offset = Math.max(0, Math.min(windowStart - full.startIndex, full.messages.length))
-  if (offset === 0) return full
-  return { ...full, messages: full.messages.slice(offset), startIndex: full.startIndex + offset }
+  return full ? sliceChatWindow(full, windowStart) : null
 }
 
 function acceptsGzip(req: Request) {

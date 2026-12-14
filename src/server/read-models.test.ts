@@ -2,11 +2,18 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { deriveChatSnapshot, deriveChatTouchedFiles, deriveLocalProjectsSnapshot, deriveSidebarData, SIDEBAR_ACTIVITY_RESOLUTION_MS } from "./read-models"
+import { deriveChatSnapshot, deriveChatTouchedFiles, deriveLocalProjectsSnapshot, deriveSidebarData, deriveStatus, SIDEBAR_ACTIVITY_RESOLUTION_MS } from "./read-models"
 import { createEmptyState, type TouchedFile } from "./events"
 import type { WorkingTreeProbe } from "./diff-store"
 
 describe("read models", () => {
+  test("a chat whose turn a shutdown cut short reads as starting until it resumes", () => {
+    const chat = { lastTurnOutcome: null, resumePending: true } as unknown as Parameters<typeof deriveStatus>[0]
+    expect(deriveStatus(chat)).toBe("starting")
+    expect(deriveStatus(chat, "running")).toBe("running")
+    expect(deriveStatus({ ...chat, resumePending: false })).toBe("idle")
+  })
+
   test("a hidden chat stays in the project's chats but is left out of the lists it shows", () => {
     const state = createEmptyState()
     const now = Date.now()

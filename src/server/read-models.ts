@@ -40,6 +40,10 @@ export function deriveStatus(chat: ChatRecord, activeStatus?: KannaStatus): Kann
   // waiting is one they leave alone.
   if (activeStatus === "waiting_on_subagent" && chat.lastTurnOutcome === "failed") return "failed"
   if (activeStatus) return activeStatus
+  // A shutdown cut its turn short and the next boot restarts it
+  // (resume-turns.ts). Until it has, the chat is still at work: read as idle
+  // in that gap, a machine watching it would take the turn for finished.
+  if (chat.resumePending) return "starting"
   if (chat.lastTurnOutcome === "failed") return "failed"
   return "idle"
 }

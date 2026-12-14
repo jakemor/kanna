@@ -28,6 +28,19 @@ export interface TranscriptRenderOptions {
   loadSecretBackend: (() => Promise<SecretBackendKind | null>) | null
 }
 
+/**
+ * A chat that runs on another machine (`runtime.remote`) is read here, not
+ * answered: its plan approvals, questions and secret requests wait on that
+ * machine, and an answer sent from here would reach only this machine's
+ * stand-in. Its raw entries stay there too.
+ */
+export const REMOTE_CHAT_RENDER_OPTIONS = {
+  readonly: true,
+  submitSecrets: null,
+  loadSecretBackend: null,
+  loadEntryDebugRaw: null,
+} satisfies Partial<TranscriptRenderOptions>
+
 const DEFAULT_RENDER_OPTIONS: TranscriptRenderOptions = {
   readonly: false,
   localLinkMode: "open",

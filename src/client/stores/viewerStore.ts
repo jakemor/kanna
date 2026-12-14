@@ -30,8 +30,13 @@ export interface ViewerAttachment {
 
 export type ViewerItem =
   | { kind: "diff"; projectId: string; path: string }
-  /** A file in the project, as it is on disk: `path` relative to the project, `line` to jump to. */
-  | { kind: "file"; projectId: string; path: string; line?: number }
+  /**
+   * A file in the project, as it is on disk: `path` relative to the project,
+   * `line` to jump to. With `chatId`, a file in the project of that chat, which
+   * runs on another machine (`runtime.remote`): read through the chat, and
+   * shown on whatever project the page is on.
+   */
+  | { kind: "file"; projectId: string; path: string; line?: number; chatId?: string }
   | { kind: "attachment"; attachment: ViewerAttachment }
   | { kind: "chart"; payload: ChartToolPayload }
   /** An inline visualization at full size. A second copy of the saved document, not the one in the transcript. */

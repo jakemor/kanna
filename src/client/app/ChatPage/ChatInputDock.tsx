@@ -32,6 +32,15 @@ interface ChatInputDockProps {
   /** See `ChatInput`: ⌘/Ctrl+Enter on an empty composer sends this one now. */
   oldestQueuedMessageId: string | null
   onSendQueuedNow: (queuedMessageId: string) => Promise<void>
+  /**
+   * For a chat that runs on another machine (`runtime.remote`): its name, and
+   * where it opens there. Plain values, not the object, which is new with
+   * every push and would undo the memo.
+   */
+  remoteMachine?: string
+  remoteAppUrl?: string
+  /** A chat this machine did not start there: no composer, since nothing here can send to it. */
+  remoteReadOnly?: boolean
 }
 
 export const ChatInputDock = memo(function ChatInputDock({
@@ -59,6 +68,9 @@ export const ChatInputDock = memo(function ChatInputDock({
   secondary,
   oldestQueuedMessageId,
   onSendQueuedNow,
+  remoteMachine,
+  remoteAppUrl,
+  remoteReadOnly,
 }: ChatInputDockProps) {
   return (
     <div className="absolute bottom-0 left-0 right-0 z-20 pointer-events-none">
@@ -73,7 +85,8 @@ export const ChatInputDock = memo(function ChatInputDock({
             is another colour in dark mode. */}
         <div className="absolute inset-y-0 left-0 right-[var(--transcript-scrollbar-w,0px)] bg-gradient-to-t from-surface via-surface to-surface/10 md:to-surface/0 pointer-events-none" />
         <div className="relative">
-          <ChatInput
+          {remoteMachine ? <RemoteChatNote machine={remoteMachine} appUrl={remoteAppUrl} readOnly={Boolean(remoteReadOnly)} /> : null}
+          {remoteReadOnly ? null : <ChatInput
             ref={chatInputRef}
             inputElementRef={chatInputElementRef}
             onLayoutChange={onLayoutChange}
@@ -97,9 +110,23 @@ export const ChatInputDock = memo(function ChatInputDock({
             secondary={secondary}
             oldestQueuedMessageId={oldestQueuedMessageId}
             onSendQueuedNow={onSendQueuedNow}
-          />
+          />}
         </div>
       </div>
     </div>
   )
 })
+
+/** Where a remote chat runs, over its composer, or in its place when it opens here to read only. */
+function RemoteChatNote({ machine, appUrl, readOnly }: { machine: string; appUrl?: string; readOnly: boolean }) {
+  return (
+    <p className={`mx-auto flex max-w-[840px] flex-wrap items-center justify-center gap-x-2 px-4 text-center text-xs text-muted-foreground ${readOnly ? "pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]" : "pt-2"}`}>
+      <span>{readOnly ? `Runs on ${machine}, and opens here to read only.` : `Runs on ${machine}.`}</span>
+      {appUrl ? (
+        <a href={appUrl} target="_blank" rel="noopener noreferrer" className="underline decoration-muted-foreground/40 hover:text-foreground">
+          Open on {machine}
+        </a>
+      ) : null}
+    </p>
+  )
+}

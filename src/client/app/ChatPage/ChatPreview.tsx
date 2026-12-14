@@ -12,7 +12,7 @@ import {
 } from "../../components/chat-ui/chat-reference"
 import { renderChatStatusDot } from "../../components/chat-ui/ThreadRowContent"
 import { scheduleEditPrompt } from "../../components/chat-ui/widgets/SchedulesWidget"
-import { TranscriptRenderOptionsProvider, type SubmitSecrets } from "../../components/messages/render-context"
+import { REMOTE_CHAT_RENDER_OPTIONS, TranscriptRenderOptionsProvider, type SubmitSecrets } from "../../components/messages/render-context"
 import type { RequestSecretsToolResult, SecretsListResult } from "../../../shared/secrets"
 import { loadSecretBackend } from "../../lib/secret-storage"
 import { ToolPayloadProvider } from "../../components/messages/tool-payload-context"
@@ -24,7 +24,8 @@ import { snapshotDroppedFiles } from "../../lib/snapshotDroppedFiles"
 import { useAppSettingsStore } from "../../stores/appSettingsStore"
 import { useChatExists, useNavbarRepoLabel, useSidebarReady } from "../../stores/sidebarStore"
 import { useTerminalPreferencesStore } from "../../stores/terminalPreferencesStore"
-import { getChatViewer, useViewerStore, type ViewerItem } from "../../stores/viewerStore"
+import { getChatViewer, openViewer, useViewerStore, type ViewerItem } from "../../stores/viewerStore"
+import { remoteFileViewerItem } from "../../components/viewer/localLinks"
 import type { KannaState } from "../useKannaState"
 import { useChatSession } from "../useChatSession"
 import { useOpenChat } from "../useOpenChat"
@@ -36,6 +37,7 @@ import type { TranscriptJumpRequest } from "./transcriptScrollAnchors"
 import { useTranscriptPaddingBottom } from "./useTranscriptPaddingBottom"
 import { hasFileDragTypes, sameContextWindowSnapshot } from "./utils"
 import { countCascadingSubchats } from "../../../shared/stop-turn"
+import { parsePeerViewChatId } from "../../../shared/peer-view"
 
 type ChatViewerItem = Extract<ViewerItem, { kind: "chat" }>
 
@@ -95,8 +97,10 @@ export const ChatPreview = memo(function ChatPreview({ item, context, onClose }:
   const sidebarReady = useSidebarReady()
   const chatExists = useChatExists(chatId)
   useEffect(() => {
-    if (sidebarReady && !chatExists) useViewerStore.getState().closeAll()
-  }, [chatExists, sidebarReady])
+    // A chat on another machine (`peer.<machine>.<id>`) is never in this
+    // machine's sidebar, and stays open.
+    if (sidebarReady && !chatExists && !parsePeerViewChatId(chatId)) useViewerStore.getState().closeAll()
+  }, [chatExists, chatId, sidebarReady])
 
   // Never the page's own chat beside itself: one chat in two places on a
   // page is two composers on one draft and two subscriptions for one
@@ -256,10 +260,25 @@ function ChatPreviewSession({ chatId, title, projectId: sidebarProjectId, projec
     [chatId, socket],
   )
   const loadBackend = useCallback(() => loadSecretBackend(socket, (command) => socket.command<SecretsListResult>(command)), [socket])
+  const remote = session.runtime?.remote
+  const isRemote = Boolean(remote)
   const transcriptRenderOptions = useMemo(
-    () => ({ loadEntryDebugRaw, submitSecrets, loadSecretBackend: loadBackend }),
-    [loadEntryDebugRaw, submitSecrets, loadBackend],
+    () => ({ loadEntryDebugRaw, submitSecrets, loadSecretBackend: loadBackend, ...(isRemote ? REMOTE_CHAT_RENDER_OPTIONS : {}) }),
+    [loadEntryDebugRaw, submitSecrets, loadBackend, isRemote],
   )
+  // A remote chat's file links name files on its machine: the page's handler
+  // would look for them in this machine's project. As on the chat page.
+  const remoteProjectId = remote?.projectId
+  const remoteLocalPath = remote?.localPath
+  const pageOpenLocalLink = context.onOpenLocalLink
+  const handleOpenLocalLink = useCallback<KannaState["handleOpenLocalLink"]>((target, action, editor) => {
+    if (remoteProjectId === undefined || remoteLocalPath === undefined) return pageOpenLocalLink(target, action, editor)
+    const item = target.trigger === "contextmenu"
+      ? null
+      : remoteFileViewerItem({ projectId: remoteProjectId, localPath: remoteLocalPath }, chatId, target)
+    if (item) openViewer(item)
+    return Promise.resolve()
+  }, [chatId, pageOpenLocalLink, remoteLocalPath, remoteProjectId])
   const toolPayloadStore = useMemo(
     () => createToolPayloadStore(async (entryIds) => (
       await socket.command<TranscriptEntry[]>({ type: "chat.getToolEntries", chatId, entryIds }) ?? []
@@ -343,7 +362,7 @@ function ChatPreviewSession({ chatId, title, projectId: sidebarProjectId, projec
             messages={session.messages}
             queuedMessages={session.queuedMessages}
             transcriptPaddingBottom={transcriptPaddingBottom}
-            localPath={projectPath}
+            localPath={remoteLocalPath || projectPath}
             latestToolIds={session.latestToolIds}
             isProcessing={session.isProcessing}
             runtimeStatus={session.runtimeStatus}
@@ -353,7 +372,7 @@ function ChatPreviewSession({ chatId, title, projectId: sidebarProjectId, projec
             onStopDraining={session.handleStopDraining}
             onSteerQueuedMessage={session.handleSteerQueuedMessage}
             onRemoveQueuedMessage={session.handleRemoveQueuedMessage}
-            onOpenLocalLink={context.onOpenLocalLink}
+            onOpenLocalLink={handleOpenLocalLink}
             editorPreset={editorPreset}
             editorCommandTemplate={editorCommandTemplate}
             platform={context.platform}
@@ -407,6 +426,9 @@ function ChatPreviewSession({ chatId, title, projectId: sidebarProjectId, projec
           secondary
           oldestQueuedMessageId={session.queuedMessages[0]?.id ?? null}
           onSendQueuedNow={session.handleSteerQueuedMessage}
+          remoteMachine={remote?.machine}
+          remoteAppUrl={remote?.appUrl}
+          remoteReadOnly={remote ? !remote.delegated : undefined}
         />
       </div>
     </ChatSchedulesProvider>

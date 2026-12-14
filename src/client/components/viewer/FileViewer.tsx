@@ -46,12 +46,19 @@ function useFileText(url: string): FileTextState {
  */
 export function FileViewer({
   projectId,
+  remoteChatId,
   path,
   line,
   context,
   onClose,
 }: {
   projectId: string
+  /**
+   * Set for a file of a chat that runs on another machine: it is read there,
+   * through this machine (`/api/chats/<id>/files`), and this machine's editor,
+   * diffs and file actions know nothing of it.
+   */
+  remoteChatId?: string
   /** Relative to the project. */
   path: string
   line?: number
@@ -59,17 +66,19 @@ export function FileViewer({
   onClose: () => void
 }) {
   const { name, folder } = splitDiffPath(path)
-  const changed = context.files.find((file) => file.path === path)
+  const changed = remoteChatId ? undefined : context.files.find((file) => file.path === path)
   // A changed file's digest rides along, so the agent's next edit reads
   // again rather than a cached copy (the server only looks at the path).
-  const url = `/api/projects/${projectId}/files/${encodeURIComponent(path)}/content${changed ? `?v=${encodeURIComponent(changed.patchDigest)}` : ""}`
+  const url = remoteChatId
+    ? `/api/chats/${encodeURIComponent(remoteChatId)}/files/${encodeURIComponent(path)}/content`
+    : `/api/projects/${projectId}/files/${encodeURIComponent(path)}/content${changed ? `?v=${encodeURIComponent(changed.patchDigest)}` : ""}`
   const attachment = useMemo(() => ({ url, name, mimeType: "text/plain", size: null }), [name, url])
   const renderable = hasRenderedView(attachment)
   const [view, setView] = useState<"preview" | "original">(renderable && line === undefined ? "preview" : "original")
   const showPreview = renderable && view === "preview"
 
   const subtitle = [folder, line !== undefined ? `line ${line}` : null].filter(Boolean).join(" · ")
-  const openInEditor = () => context.onOpenFile(path, { line })
+  const openInEditor = remoteChatId ? undefined : () => context.onOpenFile(path, { line })
 
   return (
     <ViewerSurface
@@ -95,7 +104,9 @@ export function FileViewer({
           {showPreview ? null : (
             <ViewerIconButton label={context.wrapLines ? "Disable word wrap" : "Enable word wrap"} active={context.wrapLines} onClick={() => context.onWrapLinesChange(!context.wrapLines)}><WrapText /></ViewerIconButton>
           )}
-          <OpenFileSelect isMac={context.isMac} onOpenExternal={(action, editor) => context.onOpenFile(path, { line, action, editor })} />
+          {remoteChatId ? null : (
+            <OpenFileSelect isMac={context.isMac} onOpenExternal={(action, editor) => context.onOpenFile(path, { line, action, editor })} />
+          )}
         </>
       )}
     >
@@ -121,7 +132,8 @@ function FileText({ url, name, line, wrap, editorLabel, onOpenInEditor }: {
   line?: number
   wrap: boolean
   editorLabel: string
-  onOpenInEditor: () => void
+  /** Unset where the file is not on this machine. */
+  onOpenInEditor?: () => void
 }) {
   const text = useFileText(url)
   if (text.status === "loading") return <CodeSkeleton />
@@ -129,13 +141,15 @@ function FileText({ url, name, line, wrap, editorLabel, onOpenInEditor }: {
     return (
       <div className="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-center">
         <p className="text-sm text-muted-foreground">Couldn't read this file.</p>
-        <button
-          type="button"
-          onClick={onOpenInEditor}
-          className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm transition-colors hover:bg-muted"
-        >
-          <Code className="size-3.5" /> Open in {editorLabel}
-        </button>
+        {onOpenInEditor ? (
+          <button
+            type="button"
+            onClick={onOpenInEditor}
+            className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm transition-colors hover:bg-muted"
+          >
+            <Code className="size-3.5" /> Open in {editorLabel}
+          </button>
+        ) : null}
       </div>
     )
   }

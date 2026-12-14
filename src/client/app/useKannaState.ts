@@ -1,3 +1,4 @@
+import { parsePeerViewChatId } from "../../shared/peer-view"
 import { recordClientPerformance, startClientPerformance } from "./clientPerformance"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
@@ -642,7 +643,10 @@ export function useKannaState(activeChatId: string | null): KannaState {
   useEffect(() => {
     if (!activeChatId) return
     if (!sidebarReady || !chatReady) return
-    if (activeChatExists) {
+    // A chat on another machine, opened here to read (`peer.<machine>.<id>`),
+    // is never in this machine's sidebar: the server relays it, and shows it
+    // once that machine answers.
+    if (activeChatExists || parsePeerViewChatId(activeChatId)) {
       if (pendingChatId === activeChatId) {
         setPendingChatId(null)
       }

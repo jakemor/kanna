@@ -32,6 +32,7 @@ const DelegatedList = lazy(() => import("../../app/ChatPage/DelegatedList").then
  */
 function showsOn(item: ViewerItem | null, projectId: string | null | undefined) {
   if (!item) return false
+  if (item.kind === "file" && item.chatId) return Boolean(projectId)
   if (item.kind === "diff" || item.kind === "file") return Boolean(projectId) && item.projectId === projectId
   return true
 }
@@ -191,7 +192,7 @@ export function ViewerLayer({ diff, chat, attachments, className, onOpenLocalLin
             <AttachmentViewer key={item.attachment.url} attachment={item.attachment} onClose={close} navigation={navigation} />
           ) : item.kind === "file" && diff ? (
             // Keyed so a new file or line starts over: its own view, its own jump.
-            <FileViewer key={`${item.path}:${item.line ?? ""}`} projectId={item.projectId} path={item.path} line={item.line} context={diff} onClose={close} />
+            <FileViewer key={`${item.chatId ?? ""}:${item.path}:${item.line ?? ""}`} projectId={item.projectId} remoteChatId={item.chatId} path={item.path} line={item.line} context={diff} onClose={close} />
           ) : item.kind === "chart" ? (
             <ChartFullView payload={item.payload} onClose={close} />
           ) : item.kind === "visualization" ? (

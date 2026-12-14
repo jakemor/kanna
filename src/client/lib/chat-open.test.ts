@@ -99,6 +99,7 @@ describe("chatIdFromChatPath", () => {
     expect(chatIdFromChatPath("/chat/abc-123")).toBe("abc-123")
     expect(chatIdFromChatPath("/chat/abc-123/")).toBe("abc-123")
     expect(chatIdFromChatPath("/chat/abc_123?x=1#top")).toBe("abc_123")
+    expect(chatIdFromChatPath("/chat/peer.studio-mac.abc-123")).toBe("peer.studio-mac.abc-123")
   })
 
   test("is null for anything else", () => {

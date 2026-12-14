@@ -90,5 +90,5 @@ export function resolveChatOpen(request: ChatOpenRequest): ChatOpenAction {
 
 /** The chat id a `/chat/<id>` path names (see `parseChatLink`), or null. */
 export function chatIdFromChatPath(path: string): string | null {
-  return /^\/chat\/([a-zA-Z0-9_-]+)/.exec(path)?.[1] ?? null
+  return /^\/chat\/([a-zA-Z0-9_.-]+)/.exec(path)?.[1] ?? null
 }

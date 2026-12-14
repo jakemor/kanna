@@ -31,7 +31,7 @@ import { useRightSidebarStore, useWidgetsOpen } from "../../stores/rightSidebarS
 import { ViewerLayer, usePresentedViewer, useViewerShown } from "../../components/viewer/ViewerLayer"
 import { chatAttachmentSequence } from "../../components/viewer/attachmentSequence"
 import { dockedViewerPaneWidthPx, resolveViewerSplitMove, viewerPaneState, type ViewerPaneState } from "../../lib/viewer-split"
-import { opensInViewer, projectRelativePath } from "../../components/viewer/localLinks"
+import { opensInViewer, projectRelativePath, remoteFileViewerItem } from "../../components/viewer/localLinks"
 import type { OpenLocalLinkTarget } from "../../components/messages/shared"
 import { shouldOpenLocalFileLinkInEditor } from "../../lib/pathUtils"
 import { openViewer, useChatViewer, useViewerStore, viewerWidthClass } from "../../stores/viewerStore"
@@ -54,7 +54,7 @@ import type { KannaState } from "../useKannaState"
 import { ChatInputDock } from "./ChatInputDock"
 import { DefaultModelsDialog } from "../../components/DefaultModelsDialog"
 import { ChatTranscriptViewport, type TranscriptScrollHandle } from "./ChatTranscriptViewport"
-import { TranscriptRenderOptionsProvider, type SubmitSecrets } from "../../components/messages/render-context"
+import { REMOTE_CHAT_RENDER_OPTIONS, TranscriptRenderOptionsProvider, type SubmitSecrets } from "../../components/messages/render-context"
 import type { RequestSecretsToolResult, SecretsListResult } from "../../../shared/secrets"
 import { loadSecretBackend } from "../../lib/secret-storage"
 import { ToolPayloadProvider } from "../../components/messages/tool-payload-context"
@@ -571,7 +571,18 @@ export function ChatPage() {
   // (the only files the viewer can read); the editor is a button away there.
   // Anything else, and an explicit choice from a link's context menu, goes
   // where it always did.
+  // Strings, not the object: `runtime` is new with every push, and this
+  // handler reaches every row of the transcript.
+  const remoteProjectId = state.runtime?.remote?.projectId
+  const remoteLocalPath = state.runtime?.remote?.localPath
   const handleOpenLocalLink = useCallback<KannaState["handleOpenLocalLink"]>((target, action = "open_editor", editor) => {
+    if (remoteProjectId !== undefined && remoteLocalPath !== undefined) {
+      const item = state.activeChatId && target.trigger !== "contextmenu"
+        ? remoteFileViewerItem({ projectId: remoteProjectId, localPath: remoteLocalPath }, state.activeChatId, target)
+        : null
+      if (item) openViewer(item)
+      return Promise.resolve()
+    }
     if (projectId && opensInViewer(target.path, action) && !editor && target.trigger !== "contextmenu") {
       const path = projectRelativePath(projectLocalPath, target.path)
       if (path) {
@@ -580,7 +591,7 @@ export function ChatPage() {
       }
     }
     return state.handleOpenLocalLink(target, action, editor)
-  }, [projectId, projectLocalPath, state.handleOpenLocalLink])
+  }, [projectId, projectLocalPath, remoteLocalPath, remoteProjectId, state.activeChatId, state.handleOpenLocalLink])
   // A file link inside the viewer (a markdown preview's) follows the same
   // rule as one in the transcript.
   const handleViewerLocalLink = useCallback((target: OpenLocalLinkTarget) => {
@@ -1064,9 +1075,10 @@ export function ChatPage() {
     return await secretsSocket.command<RequestSecretsToolResult>({ type: "secrets.submit", chatId: activeChatId, toolUseId, ...answer })
   }, [activeChatId, secretsSocket])
   const loadBackend = useCallback(() => loadSecretBackend(secretsSocket, (command) => secretsSocket.command<SecretsListResult>(command)), [secretsSocket])
+  const isRemote = Boolean(state.runtime?.remote)
   const transcriptRenderOptions = useMemo(
-    () => ({ loadEntryDebugRaw, submitSecrets, loadSecretBackend: loadBackend }),
-    [loadEntryDebugRaw, submitSecrets, loadBackend],
+    () => ({ loadEntryDebugRaw, submitSecrets, loadSecretBackend: loadBackend, ...(isRemote ? REMOTE_CHAT_RENDER_OPTIONS : {}) }),
+    [loadEntryDebugRaw, submitSecrets, loadBackend, isRemote],
   )
 
   // One cache per chat: entry ids are chat-scoped, and leaving a chat should
@@ -1350,7 +1362,8 @@ export function ChatPage() {
           messages={state.messages}
           queuedMessages={state.queuedMessages}
           transcriptPaddingBottom={transcriptPaddingBottom}
-          localPath={state.runtime?.localPath}
+          // A remote chat's paths are its machine's.
+          localPath={remoteLocalPath || state.runtime?.localPath}
           latestToolIds={state.latestToolIds}
           isProcessing={state.isProcessing}
           runtimeStatus={state.runtimeStatus}
@@ -1418,6 +1431,9 @@ export function ChatPage() {
         onListSkills={handleListSkills}
         oldestQueuedMessageId={state.queuedMessages[0]?.id ?? null}
         onSendQueuedNow={state.handleSteerQueuedMessage}
+        remoteMachine={state.runtime?.remote?.machine}
+        remoteAppUrl={state.runtime?.remote?.appUrl}
+        remoteReadOnly={state.runtime?.remote ? !state.runtime.remote.delegated : undefined}
       />
       <DefaultModelsDialog
         open={defaultModelsDialogOpen}

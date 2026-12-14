@@ -155,7 +155,7 @@ describe("server cloud integration", () => {
     const payload = await proxied.json() as CloudWsEndpointResponse
     expect(payload.wsUrl).toBe("wss://tun-m1.kanna.sh/ws")
     expect(typeof payload.connectToken).toBe("string")
-    expect(cloud.connectTokens.validate(payload.connectToken as string)).toBe(true)
+    expect(cloud.connectTokens.validate(payload.connectToken as string)).not.toBeNull()
   })
 
   test("ws-endpoint on a direct-mode dev-box points at the sandbox host", async () => {
@@ -175,7 +175,7 @@ describe("server cloud integration", () => {
     expect(proxied.status).toBe(200)
     const payload = await proxied.json() as CloudWsEndpointResponse
     expect(payload.wsUrl).toBe("wss://3210-sbx123.e2b.app/ws")
-    expect(cloud.connectTokens.validate(payload.connectToken as string)).toBe(true)
+    expect(cloud.connectTokens.validate(payload.connectToken as string)).not.toBeNull()
   })
 
   test("proxied requests bypass password auth; local ones don't", async () => {

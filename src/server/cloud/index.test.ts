@@ -1,3 +1,4 @@
+import { PEER_API_VERSION } from "../../shared/cloud-api"
 import { describe, expect, test } from "bun:test"
 import { DEFAULT_CLOUD_CONTROL_URL, type CloudHeartbeatRequest } from "../../shared/cloud-api"
 import type { CloudApiClient } from "./api-client"
@@ -61,7 +62,7 @@ describe("createCloudRuntime direct mode", () => {
     const ups: string[] = []
     runtime.start({ localUrl: "http://localhost:3210", onTunnelUp: (kind) => ups.push(kind) })
     await waitFor(() => heartbeats.length === 1)
-    expect(heartbeats[0]).toEqual({ localUrl: "http://localhost:3210", peerApi: 1 })
+    expect(heartbeats[0]).toEqual({ localUrl: "http://localhost:3210", peerApi: PEER_API_VERSION })
     expect(ups).toEqual(["started"])
 
     // Idempotent start.

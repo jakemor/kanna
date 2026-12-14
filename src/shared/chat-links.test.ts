@@ -7,6 +7,9 @@ describe("parseChatLink", () => {
     expect(parseChatLink("https://kanna.example/chat/abc-123?x=1#reply", "https://kanna.example"))
       .toBe("/chat/abc-123?x=1#reply")
   })
+  test("recognizes a chat on another machine, opened by its peer view id", () => {
+    expect(parseChatLink("/chat/peer.studio-mac.abc-123")).toBe("/chat/peer.studio-mac.abc-123")
+  })
   test("leaves files, external URLs, and invalid routes alone", () => {
     for (const href of [undefined, "/Users/brian/chat.jsonl", "/chat/", "/chat/a/file", "//evil.example/chat/a", "javascript:alert(1)", "https://other.example/chat/a"]) {
       expect(parseChatLink(href, "https://kanna.example")).toBeNull()

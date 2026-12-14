@@ -44,6 +44,7 @@ import { createClaudeKannaTools } from "./kanna-tool-adapters"
 import { buildPromptRefusal } from "./agent-to-agent"
 import type { PeerClient } from "./peer-client"
 import { startPeerTurn } from "./peer-turn"
+import type { PeerSocketPool } from "./peer-socket-pool"
 import { EventStore } from "./event-store"
 import { STRUCTURED_RESULT_TOOL_KINDS, type ChatRemote } from "./events"
 import type { AnalyticsReporter } from "./analytics"
@@ -417,6 +418,11 @@ export interface AgentCoordinatorArgs {
   peer?: Pick<PeerClient, "callPeer" | "self">
   /** How often a peer turn reads the worker's chat. Tests shorten it. */
   peerPollMs?: number
+  /**
+   * This machine's sockets on its workers. A peer turn waits on the worker's
+   * word over one, and reads on a timer when there is none (`peer-turn.ts`).
+   */
+  peerSockets?: Pick<PeerSocketPool, "subscribe">
   /**
    * Probe whether a provider's native session artifact still exists on disk.
    * Injectable so tests can force a "missing" session without touching the
@@ -1315,6 +1321,7 @@ export class AgentCoordinator {
   private readonly disablePreconfiguredMcp: () => boolean
   private readonly toolGateway: KannaToolGateway | null
   private readonly peer: Pick<PeerClient, "callPeer" | "self"> | null
+  private readonly peerSockets: Pick<PeerSocketPool, "subscribe"> | undefined
   private readonly peerPollMs: number | undefined
   private secretsService: SecretsService | null
   private reportBackgroundError: ((message: string) => void) | null = null
@@ -1414,6 +1421,7 @@ export class AgentCoordinator {
     this.secretsService = args.secrets ?? null
     this.peer = args.peer ?? null
     this.peerPollMs = args.peerPollMs
+    this.peerSockets = args.peerSockets
   }
 
   /** Made on first use, so a coordinator that never sees a secret never touches a keychain. */
@@ -3002,6 +3010,7 @@ export class AgentCoordinator {
       self: this.peer.self() ?? undefined,
       lend: (keys) => this.secretChain.lend(args.chatId, keys),
       offered,
+      sockets: this.peerSockets,
     })
     const active: ActiveTurn = {
       chatId: args.chatId,

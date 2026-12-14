@@ -1,3 +1,4 @@
+import { PEER_API_VERSION } from "../../shared/cloud-api"
 import { describe, expect, test } from "bun:test"
 import { DEFAULT_CLOUD_CONTROL_URL, type CloudHeartbeatRequest } from "../../shared/cloud-api"
 import { CloudApiError, type CloudApiClient } from "./api-client"
@@ -114,7 +115,7 @@ describe("startCloudHeartbeatLoop", () => {
     })
 
     await waitFor(() => api.heartbeats.length === 1)
-    expect(api.heartbeats[0]).toEqual({ localUrl: "http://localhost:3210", peerApi: 1 })
+    expect(api.heartbeats[0]).toEqual({ localUrl: "http://localhost:3210", peerApi: PEER_API_VERSION })
     expect(ups).toEqual(["started"])
     expect(logs.some((m) => m.includes("cloud: connected"))).toBe(true)
     await waitFor(() => sleep.requestedMs.length === 1)

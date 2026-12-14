@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { PerformanceLog } from "./performance-log"
 import path from "node:path"
-import { readFile, realpath, stat } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { APP_NAME, getDataDir, getDataRootDir, getDataRootDirDisplay, getRuntimeProfile, LOG_PREFIX } from "../shared/branding"
 import type { ChatAttachment } from "../shared/types"
 import type { ShareMode } from "../shared/share"
@@ -11,10 +11,13 @@ import {
   CLOUD_FLEET_PATH,
   CLOUD_PAIR_SESSION_PATH,
   CLOUD_WS_ENDPOINT_PATH,
+  PEER_CALLER_HEADER,
+  PEER_SOCKET_MIN_API,
   type CloudWsEndpointResponse,
 } from "../shared/cloud-api"
 import { createAuthManager } from "./auth"
 import { classifyCloudRequest, isAllowedCloudWsUpgrade, type CloudRequestClass } from "./cloud/guard"
+import type { ConnectGrant } from "./cloud/connect-token"
 import { createCloudRuntime, type CloudRuntime } from "./cloud"
 import { createFleetCache } from "./cloud/fleet"
 import { writeCloudIdentity } from "./cloud/identity"
@@ -35,7 +38,9 @@ import { backfillTouchedFileBases } from "./touched-file-backfill"
 import { resumeInterruptedTurns } from "./resume-turns"
 import { ChatOrchestrator } from "./orchestrator"
 import { createChatCommands } from "./chat-commands"
-import { createPeerClient } from "./peer-client"
+import { createPeerClient, FLEET_UNAVAILABLE_ERROR } from "./peer-client"
+import { createPeerSocketPool } from "./peer-socket-pool"
+import { createPeerRelay, handleRelayedFile } from "./peer-relay"
 import { createPeerHandler, PEER_PATH_PREFIX } from "./peer-handler"
 import { discoverProjects, type DiscoveredProject } from "./discovery"
 import { KeybindingsManager } from "./keybindings"
@@ -62,6 +67,7 @@ import { deleteProjectUpload, inferAttachmentContentType, inferProjectFileConten
 import { getProjectUploadDir } from "./paths"
 import { zipPreviewResponse } from "./zip-preview"
 import { inheritShellPath } from "./process-utils"
+import { PeerFileError, resolveProjectFile, transcriptMediaHeaders } from "./peer-files"
 
 const MAX_UPLOAD_FILES = 50
 // Lower than an agent's attachments (kanna-display-tools.ts) for two reasons.
@@ -337,10 +343,31 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
   // Delegation to the account's other machines. The identity is read each
   // time, since pairing can attach one after boot (`pairSession` below).
   const peer = createPeerClient({ identity: () => cloud?.identity ?? null, fleet })
+  // This machine's read-only sockets on its workers, for the delegated turns
+  // and the pages watching their chats (peer-socket-pool.ts). A worker the
+  // fleet does not list at peerApi 2 or more, or any worker while this
+  // machine is not main, gets no socket: the turns read on a timer instead.
+  const peerSockets = createPeerSocketPool({
+    endpoint: (machine) => peer.peerSocketEndpoint(machine),
+    supports: async (machine) => {
+      const known = await peer.fleet()
+      if (known.unavailable) throw new Error(FLEET_UNAVAILABLE_ERROR)
+      return known.targets.some((target) => target.subdomain === machine && (target.peerApi ?? 0) >= PEER_SOCKET_MIN_API)
+    },
+    log: (message) => console.warn(`${LOG_PREFIX} ${message}`),
+  })
+  // The pages here showing a chat that runs on a worker (peer-relay.ts).
+  const relay = createPeerRelay({
+    store,
+    pool: peerSockets,
+    appOrigin: async (machine) => (await fleet.get(cloud?.identity ?? null)).machines.find((each) => each.subdomain === machine)?.appOrigin,
+    onChange: (chatId) => router.scheduleChatStateBroadcast(chatId),
+  })
   const agent = new AgentCoordinator({
     store,
     toolGateway,
     peer,
+    peerSockets,
     analytics,
     modelCache,
     codexManager,
@@ -397,6 +424,8 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
       void router.broadcastChatChange(change)
     },
     secrets: () => agent.secrets,
+    // Main hears of a secret a chat here waits on over its socket, at once.
+    onPull: (chatId) => router.pushPeerTurnState(chatId),
   })
   // A chat another machine started here can use that machine's secrets for
   // its sender: the handler is how one is asked for (`secret-chain.ts`).
@@ -475,6 +504,8 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
     machineDisplayName,
     updateManager,
     providerAuth,
+    peerTurnState: handlePeerRequest.turnState,
+    relay,
   })
   // Overlay the account's live model lists on the cached or static catalog
   // (no-op when the CLI is missing or logged out); broadcasts on change.
@@ -672,25 +703,34 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
           // the prefix would otherwise reach `serveStatic` for a local or
           // proxied request and come back as index.html with a 200.
           if (url.pathname.startsWith(PEER_PATH_PREFIX)) {
+            const caller = peerCallerOf(req, requestClass)
+            if (caller) router.peerCallerSeen(caller)
             return withOriginAgentCluster(await handlePeerRequest(req, url, requestClass))
           }
 
+          // The connect token's grant, once `allowCloudWsUpgrade` has spent
+          // it: a token minted for the main machine opens a read-only socket
+          // (peer-socket.ts), and the socket learns so from its data.
+          let wsGrant: ConnectGrant | null = null
           const upgradeWebSocket = () => {
             const upgraded = serverInstance.upgrade(req, {
               data: {
                 subscriptions: new Map(),
                 snapshotSignatures: new Map(),
+                ...(wsGrant?.peerCaller ? { peer: { caller: wsGrant.peerCaller, mintedAt: wsGrant.mintedAt } } : {}),
               },
             })
             return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 })
           }
 
-          const allowCloudWsUpgrade = () =>
-            cloud !== null &&
-            isAllowedCloudWsUpgrade(req, {
+          const allowCloudWsUpgrade = () => {
+            if (cloud === null) return false
+            wsGrant = isAllowedCloudWsUpgrade(req, {
               appOrigin: cloud.identity.appOrigin,
               validateToken: cloud.connectTokens.validate,
             })
+            return wsGrant !== null
+          }
 
           // Raw tunnel traffic (not through the kanna.sh proxy, not local):
           // expose only the public health check and the token-gated WS
@@ -841,11 +881,17 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
             // entirely. Local requests get null → same-origin connect. The
             // hostname is static (named tunnel), so no runtime tunnel state.
             if (cloud && requestClass === "proxied") {
-              const minted = cloud.connectTokens.mint()
+              // kanna.sh asking for the main machine: a token for a
+              // read-only socket, bound to that caller, which says so in the
+              // answer. kanna.sh passes a token on only when it does.
+              const peerCaller = peerCallerOf(req, requestClass)
+              if (peerCaller) router.peerCallerSeen(peerCaller)
+              const minted = cloud.connectTokens.mint(peerCaller ? { peerCaller } : undefined)
               const payload: CloudWsEndpointResponse = {
                 wsUrl: `wss://${cloud.identity.tunnelHost}/ws`,
                 connectToken: minted.token,
                 expiresInMs: minted.expiresInMs,
+                ...(peerCaller ? { peerCaller } : {}),
               }
               return withOriginAgentCluster(Response.json(payload, { headers: { "Cache-Control": "no-store" } }))
             }
@@ -878,6 +924,11 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
             return withOriginAgentCluster(visualizationHeightsResponse)
           }
 
+          const relayedFileResponse = await handleRelayedFile(req, url, relay)
+          if (relayedFileResponse) {
+            return withOriginAgentCluster(relayedFileResponse)
+          }
+
           const transcriptMediaResponse = await handleTranscriptMediaContent(req, url, store)
           if (transcriptMediaResponse) {
             return withOriginAgentCluster(transcriptMediaResponse)
@@ -893,7 +944,7 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
             return withOriginAgentCluster(projectFileContentResponse)
           }
 
-          const chatWindowResponse = await handleChatWindow(req, url, { store, agent, appSettings })
+          const chatWindowResponse = await handleChatWindow(req, url, { store, agent, appSettings, relay })
           if (chatWindowResponse) {
             return withOriginAgentCluster(chatWindowResponse)
           }
@@ -975,6 +1026,8 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
     orchestrator.dispose()
     try { await agent.interruptForShutdown() } finally { agent.dispose() }
     toolGateway.close()
+    relay.dispose()
+    peerSockets.dispose()
     router.dispose()
     providerAuth.dispose()
     usageLimits.dispose()
@@ -1187,19 +1240,9 @@ async function handleTranscriptMediaContent(req: Request, url: URL, store: Event
   if (zipResponse) return zipResponse
 
   // PDFs show inline too: the viewer draws one in an iframe, and with the
-  // download headers that iframe stayed empty. Not sandboxed, because
-  // Chrome's PDF viewer won't load in a sandboxed document; a PDF's own
-  // script runs in the viewer's engine, not in this origin. Uploads serve
-  // PDFs the same way. The client's copy of this list is
-  // `TRANSCRIPT_MEDIA_INLINE` in src/client/components/viewer/attachmentActions.ts.
+  // download headers that iframe stayed empty. Uploads serve PDFs the same way.
   return new Response(file, {
-    headers: {
-      "Content-Type": file.type || "application/octet-stream",
-      "X-Content-Type-Options": "nosniff",
-      ...(!/^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm|quicktime|ogg)|application\/pdf)$/.test(file.type)
-        ? { "Content-Disposition": "attachment", "Content-Security-Policy": "sandbox; default-src 'none'" } : {}),
-      "Cache-Control": "private, max-age=31536000, immutable",
-    },
+    headers: { ...transcriptMediaHeaders(file.type), "Cache-Control": "private, max-age=31536000, immutable" },
   })
 }
 
@@ -1256,34 +1299,14 @@ async function handleProjectFileContent(req: Request, url: URL, store: EventStor
     return Response.json({ error: "Project not found" }, { status: 404 })
   }
 
-  const relativePath = path.posix.normalize(decodeURIComponent(match[2]).replaceAll("\\", "/"))
-  if (!relativePath || relativePath === "." || relativePath.startsWith("../") || relativePath.includes("/../") || path.posix.isAbsolute(relativePath)) {
-    return Response.json({ error: "Invalid project file path" }, { status: 400 })
-  }
-
-  const requestedPath = path.resolve(project.localPath, relativePath)
-  const requestedRoot = path.resolve(project.localPath)
-  if (requestedPath !== requestedRoot && !requestedPath.startsWith(`${requestedRoot}${path.sep}`)) {
-    return Response.json({ error: "Invalid project file path" }, { status: 400 })
-  }
-
-  // Again on the real paths: a symlink in a cloned repo can point anywhere
-  // on the machine, and this route answers for the project only. Both sides
-  // are resolved, so a project that is itself reached through a link (/tmp
-  // on macOS) still matches.
-  let filePath: string
+  let resolved: Awaited<ReturnType<typeof resolveProjectFile>>
   try {
-    const projectRoot = await realpath(requestedRoot)
-    filePath = await realpath(requestedPath)
-    if (filePath !== projectRoot && !filePath.startsWith(`${projectRoot}${path.sep}`)) {
-      return Response.json({ error: "Invalid project file path" }, { status: 400 })
-    }
-    if (!(await stat(filePath)).isFile()) {
-      return Response.json({ error: "File not found" }, { status: 404 })
-    }
-  } catch {
-    return Response.json({ error: "File not found" }, { status: 404 })
+    resolved = await resolveProjectFile(project.localPath, decodeURIComponent(match[2]))
+  } catch (error) {
+    if (!(error instanceof PeerFileError)) throw error
+    return Response.json({ error: error.message }, { status: error.status })
   }
+  const { filePath, relativePath } = resolved
   const file = Bun.file(filePath)
 
   return new Response(file, {
@@ -1364,4 +1387,18 @@ function getStaticHeaders(requestedPath: string) {
   }
 
   return undefined
+}
+
+/** A DNS label, as kanna.sh's subdomains are. */
+const PEER_CALLER = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+/**
+ * The main machine kanna.sh names on a request it sent, or null. Believed
+ * only beside the proxy secret and with no Origin: kanna.sh's own requests
+ * carry none, and the browser proxy strips the header from a page's.
+ */
+function peerCallerOf(req: Request, requestClass: CloudRequestClass) {
+  if (requestClass !== "proxied" || req.headers.get("origin") !== null) return null
+  const caller = req.headers.get(PEER_CALLER_HEADER)?.trim().toLowerCase() ?? ""
+  return PEER_CALLER.test(caller) ? caller : null
 }

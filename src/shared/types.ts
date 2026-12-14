@@ -2862,6 +2862,28 @@ export interface ChatRuntime {
    * whether it still exists, are the sidebar's to give, as for `parentChatId`.
    */
   forkedFrom?: ChatForkOrigin
+  /**
+   * Set when the transcript is a chat on another machine of the account,
+   * relayed by this one (server/peer-relay.ts). `chatId` and `projectId`
+   * above stay this machine's; these name the chat where it runs.
+   */
+  remote?: ChatRuntimeRemote
+}
+
+export interface ChatRuntimeRemote {
+  /** The machine's subdomain. */
+  machine: string
+  chatId: string
+  projectId: string
+  /** The project's path on that machine: what the transcript's file paths are relative to. */
+  localPath: string
+  /**
+   * True for a chat this machine started there (a delegated sub-chat, which
+   * this machine messages and stops). False for one opened to read only.
+   */
+  delegated: boolean
+  /** Where a person opens the chat on that machine, when known. */
+  appUrl?: string
 }
 
 export interface ChatForkOrigin {

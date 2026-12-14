@@ -27,6 +27,7 @@ import type { ChatRemote } from "./events"
 import type { HarnessEvent, HarnessTurn } from "./harness-types"
 import { PEER_CALL_KEY_FIELD, PeerCallError, type PeerClient } from "./peer-client"
 import { sealSecrets } from "./peer-secrets"
+import type { PeerSocketPool } from "./peer-socket-pool"
 import { timestamped } from "./transcript"
 
 const POLL_MS = 3_000
@@ -44,6 +45,14 @@ const UNSETTLED = new Set(["running", "waiting_on_subagent", "waiting_on_subchat
  * starting, and read as finished. Two in a row cannot.
  */
 const SETTLED_POLLS = 2
+/**
+ * Over the socket the worker says where its chat stands, as its orchestrator
+ * counts it, the moment it changes. This long at rest is settled: it spans
+ * the hand-off from one queued turn to the next.
+ */
+const SETTLE_MS = 500
+/** The user on the worker deleted this machine's link chat there, and with it this machine's say over the chat. */
+const CUT_OFF = (machine: string) => `${machine} cut this machine off from the chat there: its link to this machine was deleted.`
 
 export interface PeerTurnArgs {
   /** The chat's provider on this machine. A label only: the worker picks what runs. */
@@ -72,6 +81,13 @@ export interface PeerTurnArgs {
   lend?: (keys: string[]) => Promise<Record<string, string>>
   /** The names `lend` could answer for, told to the worker when the turn starts so its `list_secrets` need not ask. */
   offered?: string[]
+  /**
+   * This machine's sockets on its workers. With one, the turn waits on the
+   * worker's own word over it instead of reading the chat every few seconds,
+   * and falls back to reading when the worker cannot serve a socket.
+   */
+  sockets?: Pick<PeerSocketPool, "subscribe">
+  settleMs?: number
 }
 
 /** Which chat on the worker, how far it has been read, and whether it has replied to the last message sent. */
@@ -272,7 +288,7 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
           const page = await call("read_chat", { chatId: at.chatId, ...request }) as ReadPage
           // Any chat there can be read, so a read no longer fails when the
           // worker's user cuts this machine off; the answer says it instead.
-          if (page.canWrite === false) throw new Error(`${remote.machine} cut this machine off from the chat there: its link to this machine was deleted.`)
+          if (page.canWrite === false) throw new Error(CUT_OFF(remote.machine))
           for (const entry of page.entries ?? []) {
             let text = entry.text
             if (entry.truncated) {
@@ -305,30 +321,85 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
         }
       }
 
+      /**
+       * The worker's word over the socket: resolves with the status its chat
+       * settled on, or null when the worker serves no socket and the turn
+       * reads on a timer instead. Secrets asked for meanwhile are lent as
+       * each request arrives.
+       */
+      const settleOverSocket = (at: PeerPosition) => new Promise<string | null>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | null = null
+        const finish = (status: string | null) => {
+          if (timer) clearTimeout(timer)
+          signal.removeEventListener("abort", onAbort)
+          unsubscribe()
+          resolve(status)
+        }
+        const onAbort = () => {
+          if (timer) clearTimeout(timer)
+          unsubscribe()
+          reject(signal.reason)
+        }
+        const unsubscribe = args.sockets!.subscribe(remote.machine, { type: "chat", chatId: at.chatId }, {
+          turn(event) {
+            if (event.chatId !== at.chatId) return
+            if (event.canWrite === false) {
+              if (timer) clearTimeout(timer)
+              signal.removeEventListener("abort", onAbort)
+              unsubscribe()
+              reject(new Error(CUT_OFF(remote.machine)))
+              return
+            }
+            lendRequested(event.secretRequests, at.chatId).catch(() => {})
+            if (timer) clearTimeout(timer)
+            timer = UNSETTLED.has(event.status) ? null : setTimeout(() => finish(event.status), args.settleMs ?? SETTLE_MS)
+          },
+          unavailable: () => finish(null),
+        })
+        if (signal.aborted) onAbort()
+        else signal.addEventListener("abort", onAbort, { once: true })
+      })
+
+      if (args.sockets) {
+        const status = await settleOverSocket(position)
+        if (status !== null) {
+          // The snapshot is a window, and the replies are mirrored here from
+          // the cursor: one read catches up on everything since, past the
+          // window or not, before the turn reports.
+          await drain(position)
+          finishWith(status)
+          return
+        }
+      }
+
       let settled = 0
       for (;;) {
         const status = await drain(position)
         settled = UNSETTLED.has(status) ? 0 : settled + 1
         if (settled >= SETTLED_POLLS) {
-          // A turn that ended well there and said nothing has nothing to
-          // report. Ended here as a success, its report would be the last
-          // thing this transcript says, which on a first turn is the line
-          // naming the machine. So it ends as an error that says what happened.
-          const ok = (status === "completed" || status === "idle") && !position.silent
-          emit({
-            kind: "result",
-            subtype: ok ? "success" : "error",
-            isError: !ok,
-            durationMs: now() - startedAt,
-            result: ok ? "" : status === "cancelled"
-              ? failure ?? `The chat was stopped on ${remote.machine}.`
-              : status === "failed"
-                ? failure ?? `The chat on ${remote.machine} failed.`
-                : `The chat on ${remote.machine} finished without a reply.`,
-          })
+          finishWith(status)
           return
         }
         await sleep(pollMs, signal)
+      }
+
+      function finishWith(status: string) {
+        // A turn that ended well there and said nothing has nothing to
+        // report. Ended here as a success, its report would be the last
+        // thing this transcript says, which on a first turn is the line
+        // naming the machine. So it ends as an error that says what happened.
+        const ok = (status === "completed" || status === "idle") && !position!.silent
+        emit({
+          kind: "result",
+          subtype: ok ? "success" : "error",
+          isError: !ok,
+          durationMs: now() - startedAt,
+          result: ok ? "" : status === "cancelled"
+            ? failure ?? `The chat was stopped on ${remote.machine}.`
+            : status === "failed"
+              ? failure ?? `The chat on ${remote.machine} failed.`
+              : `The chat on ${remote.machine} finished without a reply.`,
+        })
       }
     } catch (error) {
       // Closed: a stop, a steer or a shutdown. The coordinator has written

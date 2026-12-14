@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test"
 import type { ChatRemote } from "./events"
 import type { HarnessEvent, HarnessTurn } from "./harness-types"
 import { PeerCallError } from "./peer-client"
+import type { PeerTurnEvent } from "../shared/protocol"
 import { createSecretsInbox } from "./peer-secrets"
+import type { PeerSocketPool } from "./peer-socket-pool"
 import { formatPeerSessionToken, parsePeerSessionToken, startPeerTurn, type PeerTurnArgs } from "./peer-turn"
 
 /**
@@ -559,5 +561,97 @@ describe("secrets of this chat's sender, for the worker's chat", () => {
     expect(asked).toBe(0)
     expect(junk.of("lend_secrets")).toEqual([])
     expect(result(quiet)).toMatchObject({ subtype: "success" })
+  })
+})
+
+describe("over the worker's socket", () => {
+  /**
+   * A socket that is a script: the test pushes `peer.turn` events at the turn's
+   * subscription, or says the worker serves none.
+   */
+  function socket() {
+    const listeners: Array<{ machine: string; chatId: string; listener: Parameters<PeerSocketPool["subscribe"]>[2]; closed: boolean }> = []
+    const sockets: Pick<PeerSocketPool, "subscribe"> = {
+      subscribe(machine, topic, listener) {
+        const held = { machine, chatId: topic.type === "chat" ? topic.chatId : "", listener, closed: false }
+        listeners.push(held)
+        return () => { held.closed = true }
+      },
+    }
+    const live = () => listeners.find((held) => !held.closed)
+    async function opened() {
+      for (let i = 0; i < 100 && !live(); i++) await Bun.sleep(1)
+      return live()!
+    }
+    async function push(status: PeerTurnEvent["status"], extra: Partial<PeerTurnEvent> = {}) {
+      const held = await opened()
+      held.listener.turn?.({ type: "peer.turn", chatId: held.chatId, status, secretRequests: [], canWrite: true, ...extra })
+    }
+    return { sockets, listeners, opened, push }
+  }
+
+  test("the turn ends on the worker's settled status after the debounce, with one catch-up read", async () => {
+    const fake = worker([page("completed", [reply(1, "Done.")])])
+    const wire = socket()
+    const turn = start(fake, { sockets: wire.sockets, settleMs: 20 })
+    const events = collect(turn)
+    await wire.push("running")
+    await wire.push("idle")
+    // A turn queued behind the first starts inside the debounce: not settled yet.
+    await wire.push("running")
+    await Bun.sleep(40)
+    expect(fake.of("read_chat")).toEqual([])
+    await wire.push("completed")
+    const done = await events
+    expect(fake.of("read_chat")).toHaveLength(1)
+    expect(texts(done).at(-1)).toBe("Done.")
+    expect(result(done)).toMatchObject({ subtype: "success" })
+    expect(wire.listeners[0]).toMatchObject({ machine: "studio", chatId: "w1", closed: true })
+    expect(fake.sleeps).toEqual([])
+  })
+
+  test("a secret request pushed over the socket is lent at once", async () => {
+    const inbox = createSecretsInbox()
+    const request = { id: "request-1", keys: ["STRIPE_KEY"], key: inbox.issue("request-1").key }
+    const fake = worker([page("completed", [reply(1, "Done.")])])
+    const wire = socket()
+    const events = collect(start(fake, { sockets: wire.sockets, settleMs: 5, self: "main-mac", lend: async () => ({ STRIPE_KEY: "sk_test_1" }) }))
+    await wire.push("needs_input", { secretRequests: [request] })
+    for (let i = 0; i < 100 && fake.of("lend_secrets").length === 0; i++) await Bun.sleep(1)
+    expect(fake.of("lend_secrets")[0]!.input).toMatchObject({ chatId: "w1", request: "request-1", keys: ["STRIPE_KEY"] })
+    await wire.push("completed")
+    expect(result(await events)).toMatchObject({ subtype: "success" })
+    expect(fake.of("lend_secrets")).toHaveLength(1)
+  })
+
+  test("a worker that serves no socket is read on a timer, as before", async () => {
+    const fake = worker([page("completed", [reply(1, "Done.")]), page("completed")])
+    const wire = socket()
+    const events = collect(start(fake, { sockets: wire.sockets }))
+    ;(await wire.opened()).listener.unavailable?.(new Error("too old"))
+    const done = await events
+    expect(fake.of("read_chat").length).toBeGreaterThanOrEqual(2)
+    expect(result(done)).toMatchObject({ subtype: "success" })
+  })
+
+  test("the link to this machine cut on the worker ends the turn with an error", async () => {
+    const fake = worker([page("running")])
+    const wire = socket()
+    const events = collect(start(fake, { sockets: wire.sockets }))
+    await wire.push("running", { canWrite: false })
+    const done = await events
+    expect(result(done)).toMatchObject({ subtype: "error", isError: true })
+    expect(String(result(done)!.result)).toContain("studio")
+  })
+
+  test("a stop while waiting on the socket unsubscribes", async () => {
+    const fake = worker([page("running")])
+    const wire = socket()
+    const turn = start(fake, { sockets: wire.sockets })
+    const events = collect(turn)
+    await wire.opened()
+    turn.close()
+    await events
+    expect(wire.listeners.every((held) => held.closed)).toBe(true)
   })
 })

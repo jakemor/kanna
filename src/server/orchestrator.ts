@@ -9,6 +9,7 @@ import type {
   TranscriptEntry,
 } from "../shared/types"
 import { stripSystemMessages } from "../shared/message-preview"
+import { peerViewChatId } from "../shared/peer-view"
 import { getCodexReasoningOptions, providerHasKannaTools } from "../shared/types"
 import { buildAgentToAgentNote, type AgentToAgentTurn } from "./agent-to-agent"
 import type { ChatChange, ChatCommands } from "./chat-commands"
@@ -626,6 +627,16 @@ export class ChatOrchestrator {
     return parent && !parent.archivedAt ? parent : null
   }
 
+  /**
+   * Where a chat's work stands, by id, for the main machine's socket on this
+   * one: the status its tools report, which counts queues, draining,
+   * sub-chats and a resume to come (peer-handler.ts `turnState`).
+   */
+  turnStatusOf(chatId: string): AgentChatStatus | null {
+    const chat = this.store.getChat(chatId)
+    return chat ? this.statusOf(chat) : null
+  }
+
   private statusOf(chat: ChatRecord): AgentChatStatus {
     if (this.agent.getActiveStatuses().get(chat.id) === "waiting_for_user") return "needs_input"
     if (this.hasTurnInFlight(chat)) return "running"
@@ -929,7 +940,14 @@ export class ChatOrchestrator {
   async listMachineChats(name: string, input: Omit<Parameters<ChatOrchestrator["listChats"]>[0], "machine">) {
     const machine = await this.requireReadableTarget(name)
     try {
-      return { machine, ...(await this.peer!.callPeer(machine, "list_chats", input) as Record<string, unknown>) }
+      const answer = await this.peer!.callPeer(machine, "list_chats", input) as { chats?: Array<{ chatId?: unknown }> }
+      // `link` opens the chat here, read-only, relayed from that machine
+      // (peer-relay.ts): the one to give the user, since the chat id alone
+      // means nothing on this machine.
+      const chats = Array.isArray(answer.chats)
+        ? answer.chats.map((chat) => typeof chat?.chatId === "string" ? { ...chat, link: `/chat/${peerViewChatId(machine, chat.chatId)}` } : chat)
+        : answer.chats
+      return { machine, ...answer, chats }
     } catch (error) {
       // Reported as new enough and serving no such tool: a heartbeat from
       // before a downgrade. The same words as the check above.
@@ -943,7 +961,7 @@ export class ChatOrchestrator {
   /** `read_chat` with `machine`: any chat on that machine, read there. */
   async readMachineChat(name: string, input: Parameters<ChatOrchestrator["readChat"]>[0]) {
     const machine = await this.requireReadableTarget(name)
-    return this.callRead(machine, input)
+    return { ...(await this.callRead(machine, input)), link: `/chat/${peerViewChatId(machine, input.chatId)}` }
   }
 
   private async callRead(machine: string, input: Parameters<ChatOrchestrator["readChat"]>[0]) {

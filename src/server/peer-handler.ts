@@ -35,6 +35,7 @@
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import { PEER_API_VERSION, PEER_CALLER_HEADER, CLOUD_PEER_TOOLS_PATH } from "../shared/cloud-api"
+import type { PeerTurnEvent } from "../shared/protocol"
 import type { ChatChange, ChatCommands } from "./chat-commands"
 import type { CloudRequestClass } from "./cloud/guard"
 import type { CloudIdentity } from "./cloud/identity"
@@ -151,6 +152,8 @@ export interface PeerHandlerDeps {
   now?: () => number
   /** Tests shorten it. See `PULL_TIMEOUT_MS`. */
   pullTimeoutMs?: number
+  /** A chat the caller started began or stopped waiting on a secret: its peer socket is told now (`turnState`). */
+  onPull?: (chatId: string) => void
 }
 
 /** A chat here waiting on a secret from the caller, as `read_chat` shows it to the caller. */
@@ -203,12 +206,14 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
           clearTimeout(timer)
           waiting.delete(id)
           if (waiting.size === 0) pulls.delete(chatId)
+          deps.onPull?.(chatId)
         }
         const timer = setTimeout(() => {
           done()
           reject(new Error(`${machine} did not send ${keys.join(", ")} within ${Math.round((deps.pullTimeoutMs ?? PULL_TIMEOUT_MS) / 1000)} s. It lends a secret only while it is running this chat's turn there, and only when it can reach this machine.`))
         }, deps.pullTimeoutMs ?? PULL_TIMEOUT_MS)
         waiting.set(id, { id, keys, key: inbox.issue(id).key, settle: (values) => { done(); resolve(values) } })
+        deps.onPull?.(chatId)
       })
     },
   }
@@ -585,5 +590,26 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
     return respond(await runTool({ name, input, actorChatId }))
   }
 
-  return Object.assign(handlePeerRequest, { lender })
+  /**
+   * A chat as the caller's socket on this machine is told of it (`peer.turn`,
+   * ws-router.ts): the orchestrator's status, which the caller settles its
+   * turn on, and whether the caller may still write to it. The secrets a
+   * chat waits on go only to the caller that started it.
+   */
+  function turnState(caller: string, chatId: string): PeerTurnEvent | null {
+    const chat = store.getChat(chatId)
+    const status = chat ? orchestrator.turnStatusOf(chat.id) : null
+    if (!chat || !status) return null
+    const owned = chat.createdByChatId === linkChatId(caller)
+    const waiting = owned ? pulls.get(chat.id) : undefined
+    return {
+      type: "peer.turn",
+      chatId: chat.id,
+      status,
+      secretRequests: waiting ? [...waiting.values()].map(({ id, keys, key }) => ({ id, keys, key })) : [],
+      canWrite: owned,
+    }
+  }
+
+  return Object.assign(handlePeerRequest, { lender, turnState })
 }

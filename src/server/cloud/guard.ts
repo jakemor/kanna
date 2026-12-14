@@ -11,6 +11,7 @@
  * upgrade; everything else 404s so the tunnel URL leaks no surface.
  */
 
+import type { ConnectGrant } from "./connect-token"
 import { timingSafeEqual } from "node:crypto"
 import { PROXY_AUTH_HEADER } from "../../shared/cloud-api"
 
@@ -56,7 +57,7 @@ export function classifyCloudRequest(req: Request, proxySecret: string): CloudRe
 
 export interface CloudWsUpgradeContext {
   appOrigin: string
-  validateToken: (token: string) => boolean
+  validateToken: (token: string) => ConnectGrant | null
 }
 
 /**
@@ -67,13 +68,19 @@ export interface CloudWsUpgradeContext {
  * the token is the credential). The server's request guard has already
  * checked the Origin by then (request-guard.ts); this one stays so the
  * token alone is never enough from a page elsewhere.
+ *
+ * Returns the token's grant, or null when refused. A token minted for the
+ * main machine is good only without an Origin: main's server dials it, and
+ * no page has a reason to hold one.
  */
-export function isAllowedCloudWsUpgrade(req: Request, context: CloudWsUpgradeContext): boolean {
+export function isAllowedCloudWsUpgrade(req: Request, context: CloudWsUpgradeContext): ConnectGrant | null {
   const origin = req.headers.get("origin")
   if (origin && origin.toLowerCase() !== context.appOrigin.toLowerCase()) {
-    return false
+    return null
   }
 
   const token = new URL(req.url).searchParams.get("token")
-  return Boolean(token) && context.validateToken(token!)
+  const grant = token ? context.validateToken(token) : null
+  if (grant?.peerCaller && origin) return null
+  return grant
 }

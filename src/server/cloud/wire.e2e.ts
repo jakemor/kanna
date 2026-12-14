@@ -108,12 +108,50 @@ const DEVBOX_INGRESS_PORT = 4377
 const forwarded: Array<{ tool: string; request: string; answer: string }> = []
 let devboxIngress: ReturnType<typeof Bun.serve> | null = null
 
+/** WebSockets the ingress carried to the dev-box, by the path and query they asked for. */
+const ingressSockets: string[] = []
+
+interface IngressSocket {
+  target: string
+  origin: string | null
+  backend?: WebSocket
+  queued: Array<string | Buffer>
+}
+
 function startDevboxIngress() {
-  devboxIngress = Bun.serve({
+  devboxIngress = Bun.serve<IngressSocket>({
     hostname: "127.0.0.1",
     port: DEVBOX_INGRESS_PORT,
-    async fetch(req) {
+    // As E2B's does: a WebSocket goes on to the sandbox's server under the
+    // sandbox's Host, frames and close codes passed through both ways.
+    websocket: {
+      open(socket) {
+        const backend = new WebSocket(`ws://127.0.0.1:${DEVBOX_KANNA_PORT}${socket.data.target}`, {
+          headers: { host: devboxIdentity!.tunnelHost, ...(socket.data.origin ? { origin: socket.data.origin } : {}) },
+        } as unknown as string[])
+        socket.data.backend = backend
+        backend.addEventListener("open", () => {
+          for (const frame of socket.data.queued.splice(0)) backend.send(frame)
+        })
+        backend.addEventListener("message", (event) => socket.send(event.data as string))
+        backend.addEventListener("close", (event) => socket.close(event.code === 1005 || event.code === 1006 ? 1011 : event.code, event.reason))
+      },
+      message(socket, message) {
+        const backend = socket.data.backend
+        if (backend?.readyState === WebSocket.OPEN) backend.send(message)
+        else socket.data.queued.push(message)
+      },
+      close(socket, code, reason) {
+        socket.data.backend?.close(code === 1005 || code === 1006 ? 1000 : code, reason)
+      },
+    },
+    async fetch(req, server) {
       const url = new URL(req.url)
+      if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        ingressSockets.push(`${url.pathname}${url.search}`)
+        if (server.upgrade(req, { data: { target: `${url.pathname}${url.search}`, origin: req.headers.get("origin"), queued: [] } })) return undefined
+        return new Response("Upgrade failed", { status: 400 })
+      }
       const request = req.method === "GET" || req.method === "HEAD" ? "" : await req.text()
       const response = await fetch(`http://127.0.0.1:${DEVBOX_KANNA_PORT}${url.pathname}${url.search}`, {
         method: req.method,
@@ -743,11 +781,16 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     })
     expect(devboxCodex.turnsFor(created.chatId)).toHaveLength(2)
 
-    // A chat the caller did not start is as absent as one that does not
-    // exist, and a tool's own refusal is a 400 the caller will not retry.
-    const stranger = await peer.callPeer(DEVBOX_SUBDOMAIN, "read_chat", { chatId: peerLinkChatId(SUBDOMAIN, 0) }).catch((error) => error)
-    expect(stranger).toBeInstanceOf(PeerCallError)
-    expect(stranger).toMatchObject({ final: true, status: 404 })
+    // Any chat there reads, and says whether the caller may write to it; a
+    // chat that does not exist is a 404 the caller will not retry, and so is
+    // a tool's own refusal (400).
+    const stranger = await peer.callPeer(DEVBOX_SUBDOMAIN, "read_chat", { chatId: peerLinkChatId(SUBDOMAIN, 0) }) as { canWrite: boolean }
+    expect(stranger.canWrite).toBe(false)
+    const listed = await peer.callPeer(DEVBOX_SUBDOMAIN, "list_chats", {}) as { chats: Array<{ chatId: string }> }
+    expect(listed.chats.map((chat) => chat.chatId)).toContain(created.chatId)
+    const missing = await peer.callPeer(DEVBOX_SUBDOMAIN, "read_chat", { chatId: "no-such-chat" }).catch((error) => error)
+    expect(missing).toBeInstanceOf(PeerCallError)
+    expect(missing).toMatchObject({ final: true, status: 404 })
     const refused = await peer.callPeer(DEVBOX_SUBDOMAIN, "create_chat", {
       message: "x", title: "No such project", delegator: false, projectId: "not-a-project",
     }).catch((error) => error)
@@ -755,7 +798,120 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     // A machine that is not on the account, and a tool that is not served.
     expect((await forward(identity, "no-such-machine", "get_context")).status).toBe(404)
     expect((await forward(identity, SUBDOMAIN, "get_context")).status).toBe(404)
-    expect((await forward(identity, DEVBOX_SUBDOMAIN, "list_chats")).status).toBe(404)
+    expect((await forward(identity, DEVBOX_SUBDOMAIN, "fork_chat")).status).toBe(404)
+  }, 30_000)
+
+  /**
+   * A WebSocket to the dev-box's server as E2B's ingress delivers kanna.sh's
+   * `wsUrl`: dialled at the server, with the sandbox's Host, and no Origin,
+   * as Bun's client (main's) sends none.
+   */
+  function devboxSocket(token: string, headers: Record<string, string> = {}) {
+    return new WebSocket(
+      `ws://127.0.0.1:${DEVBOX_KANNA_PORT}/ws?token=${token}`,
+      { headers: { host: devboxIdentity!.tunnelHost, ...headers } } as unknown as string[],
+    )
+  }
+
+  /** Every frame the socket gets, and a wait for the first that matches. */
+  function frames(socket: WebSocket) {
+    const seen: Array<Record<string, unknown>> = []
+    let closed: number | null = null
+    socket.addEventListener("message", (event) => seen.push(JSON.parse(String(event.data))))
+    socket.addEventListener("close", (event) => { closed = event.code })
+    const opened = new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => resolve())
+      socket.addEventListener("close", () => reject(new Error("closed before it opened")))
+    })
+    async function next(match: (frame: Record<string, unknown>) => boolean) {
+      await waitFor(() => seen.some(match), 10_000)
+      return seen.find(match)!
+    }
+    return { seen, opened, next, closed: () => closed }
+  }
+
+  test("peer socket: kanna.sh mints it for main alone, with its own URL, and the dev-box serves it read-only", async () => {
+    if (!identity || !devboxIdentity) throw new Error("both machines must be up")
+    const peer = createPeerClient({ identity: () => identity, fleet: createFleetCache() })
+
+    // The URL is kanna.sh's, from the dev-box's origin; only the token and
+    // expiry came from the dev-box, minted for main by name.
+    const endpoint = await peer.peerSocketEndpoint(DEVBOX_SUBDOMAIN)
+    // The dev-box's origin here is the ingress, plain http on loopback, which
+    // main takes as ws: only because kanna.sh itself is on loopback.
+    expect(endpoint).toMatchObject({ wsUrl: `ws://127.0.0.1:${DEVBOX_INGRESS_PORT}/ws`, peerCaller: SUBDOMAIN })
+    expect(endpoint.expiresInMs).toBeLessThanOrEqual(60_000)
+    // Not the other way: the dev-box is no main, and asks for nothing of main's.
+    const reverse = await fetch(`${controlBase}/api/cloud/peer/${SUBDOMAIN}/ws-endpoint`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${devboxIdentity.machineToken}` },
+    })
+    expect(reverse.status).toBe(403)
+    expect((await fetch(`${controlBase}/api/cloud/peer/${DEVBOX_SUBDOMAIN}/ws-endpoint`, { method: "POST" })).status).toBe(401)
+
+    // A page's Origin on main's token is refused at the upgrade.
+    const browser = frames(devboxSocket(endpoint.connectToken, { origin: devboxIdentity.appOrigin }))
+    await expect(browser.opened).rejects.toThrow()
+    // The token was spent by that try: a fresh one opens.
+    const { connectToken } = await peer.peerSocketEndpoint(DEVBOX_SUBDOMAIN)
+    const socket = devboxSocket(connectToken)
+    const wire = frames(socket)
+    await wire.opened
+    try {
+      const send = (envelope: Record<string, unknown>) => socket.send(JSON.stringify({ v: 1, ...envelope }))
+      send({ type: "subscribe", id: "side", topic: { type: "sidebar" } })
+      const sidebar = await wire.next((frame) => frame.id === "side" && frame.type === "snapshot")
+      expect(JSON.stringify(sidebar)).toContain("Wire delegated chat")
+
+      const listed = await peer.callPeer(DEVBOX_SUBDOMAIN, "list_chats", { query: "Wire delegated chat" }) as { chats: Array<{ chatId: string }> }
+      const chatId = listed.chats[0]!.chatId
+      send({ type: "subscribe", id: "chat", topic: { type: "chat", chatId } })
+      const chat = await wire.next((frame) => frame.id === "chat" && frame.type === "snapshot")
+      expect(JSON.stringify(chat)).toContain("Hello from the dev-box.")
+      const turn = await wire.next((frame) => frame.id === "chat" && frame.type === "event")
+      expect(turn).toMatchObject({ event: { type: "peer.turn", chatId, status: "completed", canWrite: true, secretRequests: [] } })
+
+      // Reads only: a write, the terminal and settings are refused, and so is any other topic.
+      send({ type: "command", id: "write", command: { type: "chat.send", chatId, content: "x" } })
+      expect(await wire.next((frame) => frame.id === "write")).toMatchObject({ type: "error", message: "Not available to another machine" })
+      send({ type: "subscribe", id: "settings", topic: { type: "app-settings" } })
+      expect(await wire.next((frame) => frame.id === "settings")).toMatchObject({ type: "error" })
+      send({ type: "command", id: "ping", command: { type: "system.ping" } })
+      expect(await wire.next((frame) => frame.id === "ping")).toMatchObject({ type: "ack" })
+      expect(devboxCodex.turnsFor(chatId)).toHaveLength(2)
+    } finally {
+      socket.close()
+    }
+  }, 30_000)
+
+  test("relay: a page on main shows a dev-box chat it did not start, read-only, as the dev-box renders it", async () => {
+    if (!identity || !devboxIdentity) throw new Error("both machines must be up")
+    const peer = createPeerClient({ identity: () => identity, fleet: createFleetCache() })
+    const listed = await peer.callPeer(DEVBOX_SUBDOMAIN, "list_chats", { query: "Wire delegated chat" }) as { chats: Array<{ chatId: string }> }
+    const viewId = `peer.${DEVBOX_SUBDOMAIN}.${listed.chats[0]!.chatId}`
+
+    // The first window, as iOS asks for it before subscribing.
+    const window = await fetch(`${kannaLocalUrl}/api/chats/${viewId}/window`)
+    expect(window.status).toBe(200)
+    const opened = await window.json() as { runtime: { chatId: string; remote?: Record<string, unknown> }; messages: unknown[] }
+    expect(opened.runtime.chatId).toBe(viewId)
+    expect(opened.runtime.remote).toMatchObject({ machine: DEVBOX_SUBDOMAIN, chatId: listed.chats[0]!.chatId, delegated: false })
+    expect(JSON.stringify(opened.messages)).toContain("Hello from the dev-box.")
+
+    // The page's socket: the same snapshot, and a write refused here, before it reaches anything.
+    const socket = new WebSocket(`${kannaLocalUrl.replace(/^http/, "ws")}/ws`)
+    const wire = frames(socket)
+    await wire.opened
+    try {
+      socket.send(JSON.stringify({ v: 1, type: "subscribe", id: "view", topic: { type: "chat", chatId: viewId } }))
+      const snapshot = await wire.next((frame) => frame.id === "view" && frame.type === "snapshot")
+      expect(JSON.stringify(snapshot)).toContain("Hello from the dev-box.")
+      socket.send(JSON.stringify({ v: 1, type: "command", id: "write", command: { type: "chat.send", chatId: viewId, content: "x" } }))
+      expect(await wire.next((frame) => frame.id === "write")).toMatchObject({ type: "error" })
+      expect(mainStore!.getChat(viewId)).toBeFalsy()
+    } finally {
+      socket.close()
+    }
   }, 30_000)
 
   test("delegation: a machine that is not main is refused by the control plane", async () => {
@@ -898,7 +1054,11 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     // What kanna-site carried, both ways: the calls were made, the names were
     // in the clear, and neither value was in any body.
     const tools = forwarded.map((entry) => entry.tool)
-    for (const tool of ["offer_secrets", "lend_secrets", "get_secret", "list_secrets", "read_chat"]) expect(tools).toContain(tool)
+    for (const tool of ["offer_secrets", "lend_secrets", "get_secret", "list_secrets"]) expect(tools).toContain(tool)
+    // Main heard of the request over its socket on the dev-box, not on a
+    // read of the chat: the lend went before any read.
+    expect(ingressSockets.some((target) => target.startsWith("/ws?token="))).toBe(true)
+    expect(tools.indexOf("lend_secrets")).toBeLessThan(tools.includes("read_chat") ? tools.indexOf("read_chat") : Infinity)
     const lent = forwarded.find((entry) => entry.tool === "lend_secrets")!
     expect(JSON.parse(lent.request)).toMatchObject({ chatId: devboxChatId, keys: ["STRIPE_KEY"] })
     const got = forwarded.find((entry) => entry.tool === "get_secret")!

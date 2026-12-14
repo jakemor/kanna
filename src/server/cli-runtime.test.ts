@@ -134,7 +134,7 @@ function createFakeCloudRuntime() {
   const calls = { starts: [] as Array<{ localUrl: string }>, stops: 0 }
   const runtime = {
     identity: CLOUD_IDENTITY,
-    connectTokens: { mint: () => ({ token: "t", expiresInMs: 60_000 }), validate: () => false },
+    connectTokens: { mint: () => ({ token: "t", expiresInMs: 60_000 }), validate: () => null },
     getTunnelUrl: () => null,
     start: (args: { localUrl: string }) => {
       calls.starts.push({ localUrl: args.localUrl })

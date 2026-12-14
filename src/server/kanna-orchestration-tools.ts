@@ -42,7 +42,7 @@ const getContext = z.strictObject({
 })
 
 /** For list_chats and read_chat. A chat there is read there, as it is: tool calls and all. */
-const READ_MACHINE_DESCRIPTION = "Another of the user's machines, a name from get_context's machines: reads its chats, every one, not only those started from here."
+const READ_MACHINE_DESCRIPTION = "Another of the user's machines, a name from get_context's machines: reads its chats, every one, not only those started from here. Each comes with link, the path that opens it here, read-only: link to that, not the chat id."
 
 export const listChats = z.strictObject({
   machine: z.string().optional().describe(READ_MACHINE_DESCRIPTION),

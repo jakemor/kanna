@@ -294,6 +294,7 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
   agent.onChatSettled = (chatId) => orchestrator.handleChatSettled(chatId)
   agent.onChatStopped = (chatId) => orchestrator.handleChatStopped(chatId)
   store.onTurnStarted = (chatId) => orchestrator.handleTurnStarted(chatId)
+  const pulled: string[] = []
   const serve = createPeerHandler({
     store,
     orchestrator,
@@ -303,6 +304,7 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
     push: (change) => { pushes.push(change) },
     secrets: () => secrets,
     pullTimeoutMs: options?.pullTimeoutMs,
+    onPull: (chatId) => { pulled.push(chatId) },
   })
   const handle: (...args: Parameters<typeof serve>) => Promise<Response> = options?.withoutSecretTools
     ? async (req, url, requestClass) => /\/(offer_secrets|lend_secrets|get_secret|list_secrets)$/.test(url.pathname) ? peerNotFound() : serve(req, url, requestClass)
@@ -343,6 +345,9 @@ export async function startMachine(plane: FakeControlPlane, subdomain: string, o
     handle,
     /** The handler's part in the secret chain, as `server.ts` wires it. */
     lender: serve.lender,
+    /** What the peer socket pushes for a chat (`peer.turn`), and the chats a pull began or ended in. */
+    turnState: serve.turnState,
+    pulled,
     /**
      * `kanna secret ...` as a command in the chat's shell would run it: in
      * the project's folder (or `cwd`), reaching the chat's tools through its

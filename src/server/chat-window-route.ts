@@ -1,6 +1,7 @@
 import type { ChatSnapshot, KannaStatus, SubagentActivity, WaitingOn } from "../shared/types"
 import type { AppSettingsManager } from "./app-settings"
 import type { EventStore } from "./event-store"
+import type { PeerRelay } from "./peer-relay"
 import { deriveChatSnapshot } from "./read-models"
 
 /**
@@ -31,6 +32,7 @@ export interface ChatWindowRouteDeps {
     getWaitingOn?: (chatId: string) => WaitingOn
   }
   appSettings: Pick<AppSettingsManager, "getSnapshot">
+  relay?: Pick<PeerRelay, "target" | "window">
 }
 
 export const CHAT_WINDOW_ROUTE_PATTERN = /^\/api\/chats\/([^/]+)\/window$/
@@ -80,8 +82,11 @@ export async function handleChatWindow(req: Request, url: URL, deps: ChatWindowR
     return new Response(null, { status: 405, headers: { Allow: "GET" } })
   }
   const chatId = decodeURIComponent(match[1])
-  if (deps.store.getChat(chatId)) await deps.store.prepareTranscript?.(chatId)
-  const data = readChatWindow(chatId, deps)
+  // A chat shown from another machine opens on that machine's window, as its
+  // subscription does (peer-relay.ts), and on the stand-in's while there is none.
+  const relayed = deps.relay?.target(chatId) ? await deps.relay.window(chatId) : null
+  if (!relayed && deps.store.getChat(chatId)) await deps.store.prepareTranscript?.(chatId)
+  const data = relayed ?? readChatWindow(chatId, deps)
   if (!data) {
     return Response.json({ error: "Chat not found" }, { status: 404 })
   }

@@ -394,6 +394,43 @@ export type ClientCommand =
   | { type: "terminal.close"; terminalId: string }
   /** sinceVersion null → the client has no usable buffer; answer with a snapshot. */
   | { type: "terminal.tail"; terminalId: string; sinceVersion: number | null }
+  /**
+   * A project file's bytes, for the main machine's file viewer on a chat that
+   * runs here (server/peer-files.ts). At most `PEER_FILE_MAX_BYTES`. Result: PeerFileResult.
+   */
+  | { type: "peer.readFile"; projectId: string; path: string }
+  /** A chat's transcript media file (`/api/chats/<chatId>/media/<name>`), the same way. Result: PeerFileResult. */
+  | { type: "peer.readMedia"; chatId: string; name: string }
+
+/** A file read over the peer socket. Base64, since frames are JSON. */
+export interface PeerFileResult {
+  /** The type this machine would serve it with. Main serves it with its own headers. */
+  contentType: string
+  size: number
+  base64: string
+}
+
+/**
+ * Pushed on the main machine's read-only socket for a chat its link chat
+ * started, beside the chat's snapshots: where that chat's work stands, as the
+ * orchestrator counts it (queues, draining, sub-chats, a resume to come),
+ * which the snapshot's UI status does not say. And the secrets a command
+ * there is waiting on from main (`secret-chain.ts`), which main answers with
+ * the sealed `lend_secrets` call: only ever for a chat main started.
+ */
+export interface PeerTurnEvent {
+  type: "peer.turn"
+  chatId: string
+  status: "idle" | "running" | "needs_input" | "waiting_on_subagent" | "waiting_on_subchats" | "completed" | "failed" | "cancelled"
+  secretRequests: Array<{ id: string; keys: string[]; key: string }>
+  /**
+   * Whether main may still message or stop the chat: false once the user
+   * deleted main's link chat here, which ends main's turn on it. Sent for
+   * a chat main is watching but did not start, too, so a turn whose link
+   * was cut is told so instead of waiting.
+   */
+  canWrite: boolean
+}
 
 export type OpenExternalAction = Extract<ClientCommand, { type: "system.openExternal" }>["action"]
 
@@ -418,7 +455,7 @@ export type ServerSnapshot =
 
 export type ServerEnvelope =
   | { v: 1; type: "snapshot"; id: string; snapshot: ServerSnapshot }
-  | { v: 1; type: "event"; id: string; event: TerminalEvent }
+  | { v: 1; type: "event"; id: string; event: TerminalEvent | PeerTurnEvent }
   | { v: 1; type: "ack"; id: string; result?: unknown | StandaloneTranscriptExportResult }
   | { v: 1; type: "error"; id?: string; message: string }
 

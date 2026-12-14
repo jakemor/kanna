@@ -12,7 +12,8 @@ export function parseChatLink(href: string | undefined, origin?: string): string
       return null
     }
   }
-  return /^\/chat\/[a-zA-Z0-9_-]+\/?(?:[?#].*)?$/.test(path) ? path : null
+  // Dots for a chat on another machine: `peer.<machine>.<chatId>` (peer-view.ts).
+  return /^\/chat\/[a-zA-Z0-9_.-]+\/?(?:[?#].*)?$/.test(path) ? path : null
 }
 
 export const KANNA_CHAT_LINK_INSTRUCTIONS = [

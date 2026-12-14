@@ -759,6 +759,25 @@ describe("secrets, for chats the caller started", () => {
     expect(JSON.stringify([machine.entries(chatId), machine.entries(peerLinkChatId(CALLER, 0))])).not.toContain(STRIPE)
   })
 
+  test("the socket's turn state: secret requests to the chat's caller only, and canWrite for whose chat it is", async () => {
+    const machine = await worker()
+    const chatId = await delegatedChat(machine)
+    expect(machine.turnState(CALLER, chatId)).toMatchObject({ type: "peer.turn", chatId, status: "running", secretRequests: [], canWrite: true })
+    expect(machine.turnState(CALLER, "no-such-chat")).toBeNull()
+
+    const pending = pull(machine, chatId, ["STRIPE_KEY"])
+    // A pull is pushed the moment it begins, not on the next read.
+    expect(machine.pulled).toEqual([chatId])
+    const state = machine.turnState(CALLER, chatId)!
+    expect(state.secretRequests).toEqual([{ id: expect.any(String), keys: ["STRIPE_KEY"], key: expect.any(String) }])
+    expect(machine.turnState("other-main", chatId)).toMatchObject({ secretRequests: [], canWrite: false })
+
+    await ok(call(machine, "lend_secrets", answer(machine, chatId, state.secretRequests[0]!, { STRIPE_KEY: STRIPE })))
+    await pending
+    expect(machine.pulled).toEqual([chatId, chatId])
+    expect(machine.turnState(CALLER, chatId)!.secretRequests).toEqual([])
+  })
+
   test("the request is shown only to the caller that started the chat, in a read of that chat", async () => {
     const machine = await worker()
     const chatId = await delegatedChat(machine)

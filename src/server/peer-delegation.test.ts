@@ -174,9 +174,11 @@ describe("reading another machine's chats", () => {
     const listed = await call("list_chats", { machine: "studio" })
     expect(listed.machine).toBe("studio")
     expect((listed.chats as Array<{ chatId: string }>).map((chat) => chat.chatId)).toEqual([own])
+    // The link opens it here, read-only: the worker's id means nothing on this machine.
+    expect(listed.chats).toMatchObject([{ link: `/chat/peer.studio.${own}` }])
 
     const read = await call("read_chat", { machine: "studio", chatId: own, after: -1 })
-    expect(read).toMatchObject({ machine: "studio", chat: { chatId: own } })
+    expect(read).toMatchObject({ machine: "studio", chat: { chatId: own }, link: `/chat/peer.studio.${own}` })
     expect((read.entries as Array<{ kind: string }>).map((entry) => entry.kind)).toContain("user_prompt")
 
     expect(worker.store.state.chatsById.has(peerLinkChatId("main-mac", 0))).toBe(false)

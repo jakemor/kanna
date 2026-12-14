@@ -75,10 +75,12 @@ export const NEW_CHAT_REQUIRED = "set_schedule needs newChat to create a schedul
 /** A chat with no parent is in no task log, so a list is the only place it is shown. */
 const UNLISTED_ORPHAN_ERROR = "A chat that is not a sub-chat of this one has to be in the sidebar: nothing else would show it. Leave showInSidebar unset, or keep the chat a sub-chat."
 
-/** Agent-created chats nest at most this deep below a chat the user started. */
+/**
+ * Agent-created chats nest at most this deep below a chat the user started.
+ * How many run at once is deliberately not capped (T3 Code has no such cap
+ * either): a delegator fanning out work kept hitting one and retrying.
+ */
 export const MAX_CHAT_DEPTH = 3
-/** Chats one user-started chat can have running under it at once, at any depth. */
-export const MAX_LIVE_CHATS = 8
 
 /** How far back a chat's final message is looked for. */
 const TAIL_ENTRIES = 400
@@ -751,25 +753,13 @@ export class ChatOrchestrator {
   }
 
   /**
-   * Refuses a new chat that would nest too deep or run too many at once.
-   * Both are counted from the chat the user started, across every chat the
-   * agents under it created, so a sub-chat cannot get round a limit by
-   * starting chats of its own.
+   * Refuses a new chat that would nest too deep. Depth is counted along
+   * `createdByChatId` up to the chat the user started, so a sub-chat cannot
+   * get round it by starting chats of its own.
    */
-  private checkBudget(actorChatId: string) {
-    const chain = this.creationChain(actorChatId)
-    if (chain.length > MAX_CHAT_DEPTH) {
+  private checkDepth(actorChatId: string) {
+    if (this.creationChain(actorChatId).length > MAX_CHAT_DEPTH) {
       throw new Error(`Chats started by agents can nest ${MAX_CHAT_DEPTH} deep, and this chat is already at that depth. Do the work here instead.`)
-    }
-    const rootId = chain[chain.length - 1]!.id
-    let live = 0
-    for (const chat of this.store.state.chatsById.values()) {
-      if (chat.deletedAt || !chat.createdByChatId || chat.id === rootId) continue
-      const chatChain = this.creationChain(chat.id)
-      if (chatChain[chatChain.length - 1]!.id === rootId && this.isLive(chat.id)) live += 1
-    }
-    if (live >= MAX_LIVE_CHATS) {
-      throw new Error(`${live} chats started from this conversation are still running, which is the limit. End this turn, and the next one to finish wakes this chat with its report and frees a place. Or stop one with cancel_chat.`)
     }
   }
 
@@ -862,7 +852,7 @@ export class ChatOrchestrator {
         efforts: entry.efforts.map((effort) => effort.id),
         supportsPlanMode: entry.supportsPlanMode,
       })),
-      limits: { maxDepth: MAX_CHAT_DEPTH, maxLiveChats: MAX_LIVE_CHATS },
+      limits: { maxDepth: MAX_CHAT_DEPTH },
     }
   }
 
@@ -1320,7 +1310,7 @@ export class ChatOrchestrator {
     if (!this.store.getProject(projectId)) {
       throw new Error(`Project ${projectId} not found. get_context lists the projects.`)
     }
-    this.checkBudget(actorChatId)
+    this.checkDepth(actorChatId)
     const run = this.resolveRun(actorChatId, input, {
       provider: caller.provider,
       model: caller.lastModel,
@@ -1370,7 +1360,7 @@ export class ChatOrchestrator {
     // Its result has nowhere to go but back here, and stopping it from here
     // is the only handle this machine has on it.
     if (input.subchat === false) throw new Error("A chat on another machine is always a sub-chat of this one. Leave subchat unset.")
-    this.checkBudget(caller.id)
+    this.checkDepth(caller.id)
     const planMode = this.remotePlanMode(caller.id, input.planMode)
     const remote: ChatRemote = {
       machine,
@@ -1466,7 +1456,7 @@ export class ChatOrchestrator {
     const hidden = input.showInSidebar === undefined ? subchat : !input.showInSidebar
     if (hidden && !subchat) throw new Error(UNLISTED_ORPHAN_ERROR)
     if (input.delegator) this.checkCanDelegate(input.provider ?? source.provider)
-    this.checkBudget(actorChatId)
+    this.checkDepth(actorChatId)
     const forked = await this.commands.fork(source.id, {
       createdByChatId: actorChatId,
       ...(subchat ? { parentChatId: actorChatId } : {}),
@@ -1594,10 +1584,9 @@ export class ChatOrchestrator {
    * `ChatRecord.adopted`. The one refusal is a chat above the actor, which
    * would close the parent chain into a loop.
    *
-   * The depth limit and the live-chat budget are not checked. Both count
-   * chats an agent created, and this creates none: the adopted chat, and
-   * every chat under it, goes on counting against whichever conversation
-   * created it.
+   * The depth limit is not checked. It counts chats an agent created, and
+   * this creates none: the adopted chat, and every chat under it, keeps the
+   * depth it has under whichever conversation created it.
    */
   private async adopt(actorChatId: string, target: ChatRecord, options?: { forced?: boolean }) {
     if (target.parentChatId === actorChatId) return null

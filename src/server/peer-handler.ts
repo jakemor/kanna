@@ -13,8 +13,8 @@
  * The caller acts as a link chat, named for the caller, made on its first
  * `create_chat`. The chats it starts are created by the link chat, which
  * gives three things for free: the caller can reach only chats it started
- * (`createdByChatId`), the depth and live-chat budget counts them under one
- * root (`ChatOrchestrator.checkBudget`), and their turns are an agent's, so
+ * (`createdByChatId`), the depth limit counts them under one root
+ * (`ChatOrchestrator.checkDepth`), and their turns are an agent's, so
  * they are refused every prompt for the user (`requestToolInput`). The link
  * chat's transcript is the audit log: one row per chat started, messaged or
  * stopped.

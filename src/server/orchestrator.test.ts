@@ -12,7 +12,7 @@ import { KannaToolRuntime, type KannaToolHost } from "./kanna-tools"
 import { DELIVERY_REQUIRED } from "./kanna-orchestration-tools"
 import { buildKannaSystemInstructions } from "./harness-instructions"
 import { buildKannaAgentId } from "./attribution"
-import { ChatOrchestrator, MAX_CHAT_DEPTH, MAX_LIVE_CHATS } from "./orchestrator"
+import { ChatOrchestrator, MAX_CHAT_DEPTH } from "./orchestrator"
 import type { ChatChange } from "./chat-commands"
 import { deriveChatSnapshot, deriveSidebarData } from "./read-models"
 import { timestamped } from "./transcript"
@@ -651,23 +651,6 @@ describe("limits", () => {
       current = (await orchestrator.createChat(current, { message: `level ${depth + 1}` })).chatId
     }
     await expect(orchestrator.createChat(current, { message: "one too deep" })).rejects.toThrow("nest")
-  })
-
-  test("one conversation can only have so many chats running, however they are nested", async () => {
-    const { orchestrator, codex, userChat } = await setup()
-    const root = await userChat()
-    const first = await orchestrator.createChat(root, { message: "0" })
-    for (let index = 1; index < MAX_LIVE_CHATS; index += 1) {
-      // Some from the top, some from a sub-chat: both count against the same total.
-      await orchestrator.createChat(index % 2 ? first.chatId : root, { message: String(index), subchat: index % 3 !== 0 })
-    }
-    await expect(orchestrator.createChat(root, { message: "one too many" })).rejects.toThrow("limit")
-
-    // A finished chat frees a place.
-    const leaf = [...codex.turns].reverse().find((turn) => turn.open && turn.chatId !== root && turn.chatId !== first.chatId)!
-    codex.finish(leaf.chatId, "done")
-    await until(() => orchestrator.readChat({ chatId: leaf.chatId }).chat.status === "completed")
-    await orchestrator.createChat(root, { message: "fits now", subchat: false })
   })
 
   test("a chat in plan mode can only start chats in plan mode", async () => {

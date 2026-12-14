@@ -149,7 +149,7 @@ describe("get_context", () => {
       appOrigin: "https://studio.kanna.sh",
       peerApi: PEER_API_VERSION,
       projects: [{ projectId: machine.project.id, path: machine.project.localPath }],
-      limits: { maxDepth: 3, maxLiveChats: 8 },
+      limits: { maxDepth: 3 },
     })
     expect((context.providers as Array<{ provider: string }>).map((entry) => entry.provider)).toContain("codex")
     expect(context).not.toHaveProperty("chat")
@@ -246,18 +246,6 @@ describe("create_chat", () => {
     await ok(call(machine, "send_message", { chatId: created.chatId, message: "and the tests", title: "Fix the build", delivery: "queue" }))
     await ok(call(machine, "cancel_chat", { chatId: created.chatId }))
     expect(rows().flatMap((entry) => entry.kind === "tool_call" ? [entry.tool.toolName] : [])).toEqual(["create_chat", "send_message", "cancel_chat"])
-  })
-
-  test("the live-chat budget counts every chat one caller has running", async () => {
-    const machine = await worker()
-    for (let index = 0; index < 8; index += 1) {
-      await ok(call(machine, "create_chat", createInput(machine, { title: `Chat ${index}` })))
-    }
-    const ninth = await call(machine, "create_chat", createInput(machine, { title: "One too many" }))
-    expect(ninth.status).toBe(400)
-    expect((await ninth.json() as { error: string }).error).toContain("which is the limit")
-    // Another caller has a budget of its own.
-    await ok(call(machine, "create_chat", createInput(machine), { caller: "other-main" }))
   })
 })
 

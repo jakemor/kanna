@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { CLOUD_PEER_NOT_MAIN, type CloudFleetResponse, type CloudMachineSummary } from "../shared/cloud-api"
+import { CLOUD_PEER_BAD_ANSWER, CLOUD_PEER_NOT_MAIN, type CloudFleetResponse, type CloudMachineSummary } from "../shared/cloud-api"
 import { createFleetCache } from "./cloud/fleet"
 import type { CloudIdentity } from "./cloud/identity"
 import { createPeerClient, NOT_MAIN_ERROR, PeerCallError } from "./peer-client"
@@ -127,7 +127,7 @@ describe("callPeer", () => {
   })
 
   test("a redirect is never followed and never retried: kanna.sh's 502 for one, or a 3xx itself", async () => {
-    const viaControlPlane = client({ peer: () => Response.json({ error: "Bad gateway" }, { status: 502 }) })
+    const viaControlPlane = client({ peer: () => Response.json({ error: "Bad answer from the machine", code: CLOUD_PEER_BAD_ANSWER }, { status: 502 }) })
     expect(await failure(viaControlPlane.peer.callPeer("studio", "read_chat", {}))).toMatchObject({ final: true, status: 502 })
 
     const direct = client({ peer: () => new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } }) })
@@ -177,5 +177,92 @@ describe("callPeer", () => {
     const pending = failure(peer.callPeer("studio", "read_chat", {}, { signal: controller.signal }))
     controller.abort()
     expect((await pending).final).toBe(false)
+  })
+
+  test("any other 502 is the way there, and can pass", async () => {
+    const edge = client({ peer: () => new Response("<html>Bad gateway</html>", { status: 502 }) })
+    expect(await failure(edge.peer.callPeer("studio", "read_chat", {}))).toMatchObject({ final: false, status: 502 })
+  })
+
+  test("an answer is read up to 4 MiB, and one over is final", async () => {
+    const huge = client({ peer: () => new Response(JSON.stringify({ text: "x".repeat(5 * 1024 * 1024) }), { status: 200 }) })
+    const error = await failure(huge.peer.callPeer("studio", "read_chat", {}))
+    expect(error.final).toBe(true)
+    expect(error.message).toContain("over")
+
+    // An error's words past 64 KiB are dropped; its status still decides.
+    const loud = client({ peer: () => Response.json({ error: "y".repeat(100 * 1024) }, { status: 400 }) })
+    expect(await failure(loud.peer.callPeer("studio", "read_chat", {}))).toMatchObject({ final: true, status: 400, message: "studio answered 400" })
+  })
+
+  test("a deadline that lands while the answer is being read is a timeout, not a bad answer", async () => {
+    const encoder = new TextEncoder()
+    const slow = createPeerClient({
+      identity: () => IDENTITY,
+      fleet: createFleetCache(),
+      requestTimeoutMs: 30,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode("{\"partial\":"))
+          init?.signal?.addEventListener("abort", () => controller.error(new DOMException("The operation timed out.", "TimeoutError")))
+        },
+      }))) as unknown as typeof fetch,
+    })
+    const error = await failure(slow.callPeer("studio", "read_chat", {}))
+    expect(error.final).toBe(false)
+    expect(error.message).toContain("did not answer within")
+    expect(error.message).not.toContain("not JSON")
+  })
+})
+
+describe("peerSocketEndpoint", () => {
+  const ANSWER = { wsUrl: "wss://tun-w1.kanna.sh/ws", connectToken: "tok-tok-tok-tok-tok", expiresInMs: 60_000, peerCaller: "main-mac" }
+
+  test("asks kanna.sh's socket route with the machine token and returns a socket it will dial", async () => {
+    const { peer, calls } = client({ peer: () => Response.json(ANSWER) })
+    expect(await peer.peerSocketEndpoint("studio")).toEqual(ANSWER)
+    expect(calls[0]!.url).toBe("https://control.test/api/cloud/peer/studio/ws-endpoint")
+    expect(calls[0]!.init.method).toBe("POST")
+    expect(calls[0]!.init.redirect).toBe("manual")
+    expect(new Headers(calls[0]!.init.headers).get("authorization")).toBe("Bearer machine-token")
+  })
+
+  test("fails closed on a token not bound to this machine, a plain socket, or another path", async () => {
+    for (const answer of [
+      { ...ANSWER, peerCaller: undefined },
+      { ...ANSWER, peerCaller: "someone-else" },
+      { ...ANSWER, wsUrl: "ws://tun-w1.kanna.sh/ws" },
+      { ...ANSWER, wsUrl: "ws://127.0.0.1:3210/ws" },
+      { ...ANSWER, wsUrl: "wss://tun-w1.kanna.sh/api/x" },
+      { ...ANSWER, wsUrl: "https://tun-w1.kanna.sh/ws" },
+      { ...ANSWER, connectToken: "" },
+      { ...ANSWER, expiresInMs: 0 },
+    ]) {
+      const { peer } = client({ peer: () => Response.json(answer) })
+      expect(await failure(peer.peerSocketEndpoint("studio"))).toMatchObject({ final: true })
+    }
+  })
+
+  test("a plain ws: socket on loopback only with a control plane that is plain HTTP on loopback too", async () => {
+    const local = { ...IDENTITY, controlUrl: "http://127.0.0.1:8787/api/cloud" }
+    const answer = { ...ANSWER, wsUrl: "ws://127.0.0.1:4377/ws" }
+    const fetchImpl = (async () => Response.json(answer)) as unknown as typeof fetch
+    const peer = createPeerClient({ identity: () => local, fleet: createFleetCache({ fetchImpl }), fetchImpl })
+    expect(await peer.peerSocketEndpoint("studio")).toEqual(answer)
+  })
+
+  test("the route's refusals come through as for a tool call", async () => {
+    const old = client({ peer: () => Response.json({ error: "Not found" }, { status: 404 }) })
+    expect(await failure(old.peer.peerSocketEndpoint("studio"))).toMatchObject({ final: true, status: 404 })
+    const offline = client({ peer: () => Response.json({ error: "Machine is offline" }, { status: 503 }) })
+    expect(await failure(offline.peer.peerSocketEndpoint("studio"))).toMatchObject({ final: false, status: 503 })
+  })
+})
+
+describe("fleet when kanna.sh is down", () => {
+  test("is unavailable, not \"not main\"", async () => {
+    const fetchImpl = (async () => new Response("down", { status: 500 })) as unknown as typeof fetch
+    const peer = createPeerClient({ identity: () => IDENTITY, fleet: createFleetCache({ fetchImpl }), fetchImpl })
+    expect(await peer.fleet()).toEqual({ isMain: false, targets: [], unavailable: true })
   })
 })

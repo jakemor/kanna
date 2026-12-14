@@ -14,9 +14,22 @@ import type { CloudIdentity } from "./identity"
 
 /** The picker and the Mac app each poll; kanna.sh sees one call per window. */
 const FLEET_CACHE_MS = 15_000
+/**
+ * After a failed fetch, how long the last good list is served before kanna.sh
+ * is asked again. Short: the list is only being kept because of the blip, and
+ * a whole cache window would hold delegation on it for 15 s more.
+ */
+const FLEET_RETRY_MS = 2_000
+
+/**
+ * The list, or, when kanna.sh could not be asked and nothing was cached, this
+ * machine alone with `unavailable` set. "Not main" and "could not tell" look
+ * the same as an empty list, and need different words (peer-client.ts).
+ */
+export type FleetResult = CloudLocalFleetResponse & { unavailable?: true }
 
 export interface FleetCache {
-  get(identity: CloudIdentity | null): Promise<CloudLocalFleetResponse>
+  get(identity: CloudIdentity | null): Promise<FleetResult>
   /**
    * Drops the cached list, so the next `get` asks kanna.sh. For when a call
    * there shows the list is stale: the main machine changed (peer-client.ts).
@@ -27,13 +40,18 @@ export interface FleetCache {
 export function createFleetCache(deps: { fetchImpl?: typeof fetch; now?: () => number } = {}): FleetCache {
   const fetchImpl = deps.fetchImpl ?? fetch
   const now = deps.now ?? Date.now
-  let cached: { token: string; at: number; value: CloudLocalFleetResponse } | null = null
-  let inflight: Promise<CloudLocalFleetResponse> | null = null
+  /** Served without asking again until `until`. */
+  let cached: { token: string; until: number; value: CloudLocalFleetResponse } | null = null
+  /** One fetch at a time per machine token: a re-pair gets its own. */
+  let inflight: { token: string; promise: Promise<FleetResult> } | null = null
+  /**
+   * Bumped by `invalidate`. A fetch writes back only if the generation it
+   * started in still holds, so a list asked for before main changed cannot
+   * land after the change was noticed.
+   */
+  let generation = 0
 
-  async function load(identity: CloudIdentity): Promise<CloudLocalFleetResponse> {
-    // This machine alone, if kanna.sh doesn't answer: the picker still has
-    // something true to show.
-    const fallback: CloudLocalFleetResponse = { self: identity.subdomain, machines: [] }
+  async function load(identity: CloudIdentity): Promise<CloudLocalFleetResponse | null> {
     try {
       const response = await fetchImpl(`${identity.controlUrl}/fleet`, {
         headers: { Authorization: `Bearer ${identity.machineToken}`, Accept: "application/json" },
@@ -41,31 +59,46 @@ export function createFleetCache(deps: { fetchImpl?: typeof fetch; now?: () => n
         // this list now, so a kanna.sh that never answers must not hold it.
         signal: AbortSignal.timeout(CONTROL_PLANE_REQUEST_TIMEOUT_MS),
       })
-      if (!response.ok) return fallback
+      if (!response.ok) return null
       const payload = await response.json() as CloudFleetResponse
-      if (!Array.isArray(payload.machines)) return fallback
+      if (!Array.isArray(payload.machines)) return null
       return { self: payload.self ?? identity.subdomain, machines: payload.machines }
     } catch {
-      return fallback
+      return null
     }
   }
 
   return {
     async get(identity) {
       if (!identity) return { self: null, machines: [] }
-      if (cached && cached.token === identity.machineToken && now() - cached.at < FLEET_CACHE_MS) {
-        return cached.value
-      }
-      inflight ??= load(identity).then((value) => {
-        cached = { token: identity.machineToken, at: now(), value }
-        return value
+      const token = identity.machineToken
+      if (cached && cached.token === token && now() < cached.until) return cached.value
+      if (inflight?.token === token) return inflight.promise
+      const started = generation
+      const promise = load(identity).then((value): FleetResult => {
+        const current = started === generation
+        if (value) {
+          if (current) cached = { token, until: now() + FLEET_CACHE_MS, value }
+          return value
+        }
+        // Failed. The last good list for this token is truer than an empty
+        // one, so it stays, to be asked about again soon. With none, this
+        // machine alone, marked as a guess, and not kept.
+        if (current && cached?.token === token) {
+          cached.until = now() + FLEET_RETRY_MS
+          return cached.value
+        }
+        return { self: identity.subdomain, machines: [], unavailable: true }
       }).finally(() => {
-        inflight = null
+        if (inflight?.promise === promise) inflight = null
       })
-      return inflight
+      inflight = { token, promise }
+      return promise
     },
     invalidate() {
+      generation += 1
       cached = null
+      inflight = null
     },
   }
 }

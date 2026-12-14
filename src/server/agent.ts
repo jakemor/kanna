@@ -2451,6 +2451,9 @@ export class AgentCoordinator {
     serviceTier?: "fast"
     sessionToken: string | null | undefined
     pendingForkSessionToken: string | null | undefined
+    customTools: KannaToolHost
+    env: Record<string, string> | undefined
+    disablePreconfiguredMcp: boolean
   }): Promise<boolean> {
     switch (args.provider) {
       case "claude": {
@@ -2474,6 +2477,10 @@ export class AgentCoordinator {
         // No token → nothing to resume; a fork in progress must not be disturbed.
         if (!args.sessionToken || args.pendingForkSessionToken) return false
         try {
+          // The turn reuses this process as is, so it starts with everything
+          // the turn's own call would pass. Without them, Codex ran the whole
+          // chat with no Kanna MCP server and no `kanna <tool>` credential in
+          // its shell.
           const started = await this.codexManager.startSession({
             chatId: args.chatId,
             cwd: args.cwd,
@@ -2481,6 +2488,9 @@ export class AgentCoordinator {
             serviceTier: args.serviceTier,
             sessionToken: args.sessionToken,
             pendingForkSessionToken: null,
+            customTools: args.customTools,
+            env: args.env,
+            disablePreconfiguredMcp: args.disablePreconfiguredMcp,
           })
           return started?.resumeFellBack === true
         } catch {
@@ -2601,45 +2611,6 @@ export class AgentCoordinator {
       ? await this.prepareProviderHandoff(args.chatId, previousProvider, args.provider, existingMessages())
       : null
 
-    // Same-provider session recovery: when we're NOT switching harnesses but
-    // the provider's native session for this chat is gone (e.g. the CLI
-    // garbage-collected its session file, or codex's resume fell back to a
-    // fresh thread), rebuild context from our transcript exactly like a
-    // handoff — clear the stale token, mark a "Conversation Restored" boundary,
-    // and prepend the rebuilt context on the wire. Runs before the user prompt
-    // is appended so the boundary precedes it, mirroring the handoff ordering.
-    const restore = !handoff && previousProvider !== null
-      && await this.detectLostProviderSession({
-        chatId: args.chatId,
-        provider: args.provider,
-        cwd: project.localPath,
-        model: args.model,
-        serviceTier: args.serviceTier,
-        sessionToken: chat.sessionToken,
-        pendingForkSessionToken: chat.pendingForkSessionToken,
-      })
-      ? await this.prepareSessionRestore(args.chatId, args.provider, existingMessages())
-      : null
-
-    if (args.appendUserPrompt) {
-      const userPromptEntry = timestamped(
-        {
-          kind: "user_prompt",
-          content: args.content,
-          attachments: args.attachments,
-          steered: args.steered,
-          ...(args.source ? { source: args.source } : {}),
-        },
-        Date.now()
-      )
-      await this.store.appendMessage(args.chatId, userPromptEntry)
-    }
-    await this.store.recordTurnStarted(args.chatId, args.model)
-
-    if (shouldGenerateTitle) {
-      void this.generateTitleInBackground(args.chatId, args.content, project.localPath, optimisticTitle ?? "New Chat")
-    }
-
     const onToolRequest = (request: HarnessToolRequest) => this.requestToolInput(args.chatId, request)
     let markToolsReady!: () => void
     const toolsReady = new Promise<void>((resolve) => { markToolsReady = resolve })
@@ -2669,6 +2640,52 @@ export class AgentCoordinator {
     }
     // The same tools for `kanna <tool>` in the agent's shell, as this chat.
     const toolEnv = this.toolGateway?.register(args.chatId, customTools)
+    // Also read here, so the setting reaches the next turn and never a running
+    // one. Only Claude and Codex can be started without the user's servers:
+    // cursor-agent, grok and agy have no launch option for it, and Pi has no MCP.
+    const disablePreconfiguredMcp = this.disablePreconfiguredMcp()
+
+    // Same-provider session recovery: when we're NOT switching harnesses but
+    // the provider's native session for this chat is gone (e.g. the CLI
+    // garbage-collected its session file, or codex's resume fell back to a
+    // fresh thread), rebuild context from our transcript exactly like a
+    // handoff — clear the stale token, mark a "Conversation Restored" boundary,
+    // and prepend the rebuilt context on the wire. Runs before the user prompt
+    // is appended so the boundary precedes it, mirroring the handoff ordering.
+    const restore = !handoff && previousProvider !== null
+      && await this.detectLostProviderSession({
+        chatId: args.chatId,
+        provider: args.provider,
+        cwd: project.localPath,
+        model: args.model,
+        serviceTier: args.serviceTier,
+        sessionToken: chat.sessionToken,
+        pendingForkSessionToken: chat.pendingForkSessionToken,
+        customTools,
+        env: toolEnv,
+        disablePreconfiguredMcp,
+      })
+      ? await this.prepareSessionRestore(args.chatId, args.provider, existingMessages())
+      : null
+
+    if (args.appendUserPrompt) {
+      const userPromptEntry = timestamped(
+        {
+          kind: "user_prompt",
+          content: args.content,
+          attachments: args.attachments,
+          steered: args.steered,
+          ...(args.source ? { source: args.source } : {}),
+        },
+        Date.now()
+      )
+      await this.store.appendMessage(args.chatId, userPromptEntry)
+    }
+    await this.store.recordTurnStarted(args.chatId, args.model)
+
+    if (shouldGenerateTitle) {
+      void this.generateTitleInBackground(args.chatId, args.content, project.localPath, optimisticTitle ?? "New Chat")
+    }
 
     // Wire-only injections. The transcript above stores the user's typed text
     // verbatim; anything Kanna adds for the harness is applied here and never
@@ -2733,10 +2750,6 @@ export class AgentCoordinator {
     // Read at each turn start, so a chat made a delegator mid-way is told on
     // its next turn.
     const delegator = Boolean(this.store.getChat(args.chatId)?.delegator)
-    // Also read here, so the setting reaches the next turn and never a running
-    // one. Only Claude and Codex can be started without the user's servers:
-    // cursor-agent, grok and agy have no launch option for it, and Pi has no MCP.
-    const disablePreconfiguredMcp = this.disablePreconfiguredMcp()
     let turn: HarnessTurn
     if (args.provider === "claude") {
       turn = await this.startClaudeTurn({

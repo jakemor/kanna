@@ -2823,6 +2823,58 @@ describe("session restore on lost native session", () => {
     expect(store.messages.filter((entry) => entry.kind === "session_restored")).toHaveLength(1)
     expect(sentContents[1]).toBe("and again")
   })
+
+  test("the codex lost-session preflight starts the session with the turn's Kanna tools", async () => {
+    const chat = createFakeChat("chat-1", "project-1", "Old codex conversation")
+    chat.provider = "codex"
+    chat.sessionToken = "codex-thread-old"
+    const store = createFakeStore({ chats: [chat] })
+    store.messages.push(timestamped({ kind: "user_prompt", content: "earlier question" }))
+
+    const startSessionCalls: Array<{ customTools?: unknown; env?: Record<string, string> }> = []
+    const fakeCodexManager = {
+      getSessionPids: () => new Map<string, number>(),
+      async startSession(args: { customTools?: unknown; env?: Record<string, string> }) {
+        startSessionCalls.push(args)
+        return { sessionToken: "codex-thread-old", resumeFellBack: false }
+      },
+      stopSession() {},
+      async startTurn(): Promise<HarnessTurn> {
+        async function* stream() {
+          yield {
+            type: "transcript" as const,
+            entry: timestamped({ kind: "result", subtype: "success", isError: false, durationMs: 0, result: "" }),
+          }
+        }
+        return { provider: "codex", stream: stream(), interrupt: async () => {}, close: () => {} }
+      },
+    }
+
+    const coordinator = new AgentCoordinator({
+      store: store as never,
+      onStateChange: () => {},
+      codexManager: fakeCodexManager as never,
+      toolGateway: { register: () => ({ KANNA_TOOLS_AUTH: "chat-1-auth" }), revoke() {}, close() {} },
+    })
+
+    await coordinator.send({
+      type: "chat.send",
+      chatId: "chat-1",
+      provider: "codex",
+      content: "continue please",
+      model: "gpt-5.4",
+    })
+    await waitFor(() => store.turnFinishedCount === 1)
+
+    // The first call starts the process the turn then reuses, so it must
+    // carry the tools: a later call with them finds a live session and
+    // returns early, and Codex never sees them.
+    expect(startSessionCalls.length).toBeGreaterThan(0)
+    for (const call of startSessionCalls) {
+      expect(call.env).toEqual({ KANNA_TOOLS_AUTH: "chat-1-auth" })
+      expect(call.customTools).toBeDefined()
+    }
+  })
 })
 
 describe("AgentCoordinator restart resume", () => {

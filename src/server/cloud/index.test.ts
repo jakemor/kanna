@@ -120,3 +120,71 @@ describe("createCloudRuntime tunnel mode", () => {
     expect(offlines).toBe(1)
   })
 })
+
+describe("createCloudRuntime: the tunnel host a heartbeat names", () => {
+  function runtimeAnswering(tunnelHost: string, identity: CloudIdentity) {
+    const saved: Array<{ machineToken: string; tunnelHost: string }> = []
+    const logs: string[] = []
+    let beats = 0
+    const apiClient: CloudApiClient = {
+      controlUrl: DEFAULT_CLOUD_CONTROL_URL,
+      pair: async () => {
+        throw new Error("not used")
+      },
+      requestDeviceCode: async () => {
+        throw new Error("not used")
+      },
+      pollDeviceCode: async () => {
+        throw new Error("not used")
+      },
+      heartbeat: async () => {
+        beats += 1
+        return { ok: true, tunnelHost }
+      },
+      markOffline: async () => {},
+      removeMachine: async () => {},
+    }
+    const runtime = createCloudRuntime(identity, {
+      apiClient,
+      supervisorDeps: {
+        startTunnelImpl: async () => ({ publicUrl: null, stop: () => {} }),
+        sleepImpl: () => new Promise(() => {}),
+      },
+      saveTunnelHost: async (args) => {
+        saved.push(args)
+      },
+    })
+    runtime.start({ localUrl: "http://localhost:3210", log: (line) => logs.push(line) })
+    return { runtime, saved, logs, beats: () => beats }
+  }
+
+  const TUNNEL_IDENTITY: CloudIdentity = {
+    ...DIRECT_IDENTITY,
+    mode: undefined,
+    tunnelToken: "connector-token",
+    tunnelHost: "tun-m1.kanna.sh",
+  }
+
+  test("a new host is adopted on the shared identity and saved for the next launch", async () => {
+    const identity = { ...TUNNEL_IDENTITY }
+    const { runtime, saved, logs } = runtimeAnswering("TUN-m1.Kanna-Tunnel.com", identity)
+    await waitFor(() => saved.length === 1)
+    expect(identity.tunnelHost).toBe("tun-m1.kanna-tunnel.com")
+    expect(runtime.identity.tunnelHost).toBe("tun-m1.kanna-tunnel.com")
+    expect(saved).toEqual([{ machineToken: "machine-token", tunnelHost: "tun-m1.kanna-tunnel.com" }])
+    expect(logs.some((line) => line.includes("tunnel host is now tun-m1.kanna-tunnel.com (was tun-m1.kanna.sh)"))).toBe(true)
+    await runtime.stop()
+  })
+
+  test("the same host, or something that is not a hostname, changes nothing", async () => {
+    for (const answer of ["tun-m1.kanna.sh", "https://evil.example/x", "evil.example:443", "", "user@evil.example"]) {
+      const identity = { ...TUNNEL_IDENTITY }
+      const { runtime, saved, beats } = runtimeAnswering(answer, identity)
+      await waitFor(() => beats() === 1)
+      await Bun.sleep(5)
+      expect(identity.tunnelHost, answer).toBe("tun-m1.kanna.sh")
+      expect(saved, answer).toEqual([])
+      await runtime.stop()
+    }
+  })
+})

@@ -33,9 +33,11 @@ export interface CloudIdentity {
   /** Connector credential for this machine's named Cloudflare tunnel. Empty in direct mode. */
   tunnelToken: string
   /**
-   * Public hostname this machine serves on: the permanent tunnel hostname
-   * ("tun-<machineId>.kanna.sh") in tunnel mode, or the sandbox host
-   * ("3210-<sandboxId>.e2b.app") in direct mode.
+   * Public hostname this machine serves on: the tunnel hostname
+   * ("tun-<machineId>.kanna-tunnel.com", or "tun-<machineId>.kanna.sh" from a
+   * pairing before the move) in tunnel mode, or the sandbox host
+   * ("3210-<sandboxId>.e2b.app") in direct mode. In tunnel mode the control
+   * plane can move it with a heartbeat (CloudHeartbeatResponse.tunnelHost).
    */
   tunnelHost: string
   /** Sticky flag: bring this machine online on every plain `kanna` run. */
@@ -103,6 +105,37 @@ export function normalizeCloudIdentity(
     // Keep tunnel-mode files byte-stable: only direct mode writes the field.
     ...(mode === "direct" ? { mode } : {}),
   }
+}
+
+const HOSTNAME_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
+
+/**
+ * A tunnel host as the control plane names it, lowercased, or null when it
+ * is not a plain DNS name. It ends up in the browser's WebSocket URL and in
+ * the health check's, so nothing with a scheme, port, path or credentials.
+ */
+export function normalizeTunnelHost(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const host = value.trim().toLowerCase()
+  return HOSTNAME_PATTERN.test(host) ? host : null
+}
+
+/**
+ * Saves a new tunnel host into cloud.json. The file is read again first, so
+ * a pairing written since this process started (another machine token) is
+ * left as it is: the host belongs to the pairing it came with. Returns
+ * whether it wrote.
+ */
+export async function updateStoredTunnelHost(
+  args: { machineToken: string; tunnelHost: string },
+  filePath = getDefaultCloudIdentityPath(),
+): Promise<boolean> {
+  const stored = await readCloudIdentity(filePath)
+  if (!stored || stored.machineToken !== args.machineToken || stored.tunnelHost === args.tunnelHost) {
+    return false
+  }
+  await writeCloudIdentity({ ...stored, tunnelHost: args.tunnelHost }, filePath)
+  return true
 }
 
 export function getDefaultCloudIdentityPath() {

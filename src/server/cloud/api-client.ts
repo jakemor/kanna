@@ -12,6 +12,7 @@ import {
   type CloudDeviceCodeRequest,
   type CloudDeviceCodeResponse,
   type CloudHeartbeatRequest,
+  type CloudHeartbeatResponse,
   type CloudPairRequest,
   type CloudPairResponse,
 } from "../../shared/cloud-api"
@@ -58,8 +59,12 @@ export interface CloudApiClient {
    * expired or already redeemed.
    */
   pollDeviceCode(deviceToken: string): Promise<CloudDeviceCodePollResponse>
-  /** Liveness + the local service the connector fronts (~every 2 min). */
-  heartbeat(machineToken: string, update: CloudHeartbeatRequest, options?: CloudRequestOptions): Promise<void>
+  /**
+   * Liveness + the local service the connector fronts (~every 2 min). The
+   * answer may name the tunnel host the control plane has for this machine
+   * now. Stand-ins in tests may answer nothing.
+   */
+  heartbeat(machineToken: string, update: CloudHeartbeatRequest, options?: CloudRequestOptions): Promise<CloudHeartbeatResponse | void>
   /** Best-effort graceful shutdown signal — flips the machine offline immediately. */
   markOffline(machineToken: string): Promise<void>
   removeMachine(machineToken: string): Promise<void>
@@ -160,7 +165,7 @@ export function createCloudApiClient(deps: CloudApiClientDeps = {}): CloudApiCli
     },
 
     async heartbeat(machineToken, update, options) {
-      await request("/heartbeat", {
+      const response = await request("/heartbeat", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -168,6 +173,12 @@ export function createCloudApiClient(deps: CloudApiClientDeps = {}): CloudApiCli
         },
         body: JSON.stringify(update),
       }, options)
+      // A 2xx is the heartbeat landing, whatever its body says: an answer
+      // that is not the JSON expected only means no tunnel host comes with it.
+      const payload = await response.json().catch(() => null) as { tunnelHost?: unknown } | null
+      const answer: CloudHeartbeatResponse = { ok: true }
+      if (typeof payload?.tunnelHost === "string") answer.tunnelHost = payload.tunnelHost
+      return answer
     },
 
     async markOffline(machineToken) {

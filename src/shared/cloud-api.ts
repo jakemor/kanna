@@ -10,10 +10,16 @@
  * keep working against the deployed control plane (and vice versa).
  *
  * Transport model: each machine gets a named Cloudflare tunnel owned by the
- * kanna.sh account, with a permanent hostname (`tunnelHost`, e.g.
- * `tun-<machineId>.kanna.sh`) created at machine-creation time. The machine
- * runs the connector with `tunnelToken` and reports liveness via heartbeats;
- * there is no per-boot URL registration because the hostname never changes.
+ * kanna.sh account, with a hostname (`tunnelHost`) created at
+ * machine-creation time. The machine runs the connector with `tunnelToken`
+ * and reports liveness via heartbeats; there is no per-boot URL registration.
+ *
+ * Tunnel hostnames are `tun-<machineId>.kanna-tunnel.com`, a registrable
+ * domain of their own: whoever holds a tunnel token decides what its host
+ * serves, and under kanna.sh that page would be sent kanna.sh's session
+ * cookie and could set cookies kanna.sh reads. Machines paired earlier were
+ * given `tun-<machineId>.kanna.sh`; the control plane hands out the current
+ * hostname at pairing and on every heartbeat (CloudHeartbeatResponse).
  *
  * No Bun/node imports here — shared code is imported by both the server and
  * the browser client (and by the kanna-site Worker via the mirror).
@@ -82,7 +88,7 @@ export interface CloudPairResponse {
   appOrigin: string
   /** Connector credential for this machine's named Cloudflare tunnel (scoped to it alone). */
   tunnelToken: string
-  /** Permanent tunnel hostname, e.g. "tun-<machineId>.kanna.sh". */
+  /** Tunnel hostname, e.g. "tun-<machineId>.kanna-tunnel.com". May change: see CloudHeartbeatResponse. */
   tunnelHost: string
 }
 
@@ -150,6 +156,14 @@ export interface CloudHeartbeatRequest {
 
 export interface CloudHeartbeatResponse {
   ok: true
+  /**
+   * The hostname this machine's tunnel should be reached at now, when the
+   * control plane has one for it (tunnel-mode machines). A machine whose
+   * stored `tunnelHost` differs adopts this one: it is where the browser's
+   * WebSocket and the machine's own health check go. Absent from older
+   * control planes; a machine keeps what it has then.
+   */
+  tunnelHost?: string
 }
 
 /**

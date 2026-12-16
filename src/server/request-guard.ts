@@ -262,7 +262,8 @@ export function checkRequest(req: Request, context: RequestGuardContext): Reques
 
   // No Origin: an app, the CLI, curl. A browser that left it off still says
   // where the request came from. Not on /ws: the kanna.sh page's socket to
-  // the tunnel host is same-site, and Origin has already answered for it.
+  // the tunnel host is never same-origin (and cross-site on
+  // kanna-tunnel.com), and Origin has already answered for it.
   const site = isSocket ? null : req.headers.get("sec-fetch-site")?.trim().toLowerCase()
   if (site && site !== "same-origin" && site !== "none") return { kind: "cross-site", site }
   return null

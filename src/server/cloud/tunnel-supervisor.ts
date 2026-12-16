@@ -2,9 +2,10 @@
  * Keeps the machine reachable over its named Cloudflare tunnel: runs the
  * connector (token-scoped to this machine's tunnel), heartbeats the control
  * plane so the dashboard/proxy know it's alive, self-pings through the
- * permanent public hostname, and restarts the connector with backoff on
- * sustained failure. The hostname never changes, so there is no URL
- * registration, rotation handling, or propagation wait.
+ * public hostname, and restarts the connector with backoff on sustained
+ * failure. The hostname is created with the tunnel, so there is no URL
+ * registration, rotation handling, or propagation wait. It can still move
+ * (see onTunnelHost); the tunnel answers both while it does.
  *
  * Every await inside an attempt is bounded and cancellable. On Oct 25 2026 a
  * restart's startup heartbeat never settled, and because nothing raced it the
@@ -22,7 +23,7 @@ import {
   onCloudflaredInstalled,
   type CloudflaredInstalledEvent,
 } from "../cloudflared-updater"
-import { PEER_API_VERSION } from "../../shared/cloud-api"
+import { PEER_API_VERSION, type CloudHeartbeatResponse } from "../../shared/cloud-api"
 import { startShareTunnel, type StartedShareTunnel } from "../share"
 import type { CloudApiClient } from "./api-client"
 import { CloudApiError, CONTROL_PLANE_REQUEST_TIMEOUT_MS } from "./api-client"
@@ -92,6 +93,12 @@ export interface TunnelSupervisorArgs {
   warn?: (message: string) => void
   /** Fired once when the connector first comes up, then on each recovery. */
   onTunnelUp?: (kind: "started" | "recovered") => void
+  /**
+   * Fired after each heartbeat whose answer names a tunnel host (the
+   * control plane moving machines from tun-<id>.kanna.sh to
+   * tun-<id>.kanna-tunnel.com). The listener decides whether to adopt it.
+   */
+  onTunnelHost?: (host: string) => void
   deps?: TunnelSupervisorDeps
 }
 
@@ -190,7 +197,6 @@ export function startCloudTunnelSupervisor(args: TunnelSupervisorArgs): CloudTun
   const tunnelReadyTimeoutMs = args.deps?.tunnelReadyTimeoutMs ?? TUNNEL_READY_TIMEOUT_MS
   const watchdogMs = args.deps?.watchdogMs ?? HEARTBEAT_WATCHDOG_MS
 
-  const publicUrl = `https://${args.identity.tunnelHost}`
   let stopped = false
   /** Stops the current attempt's connector; null between attempts. */
   let stopActiveConnector: (() => void) | null = null
@@ -248,7 +254,8 @@ export function startCloudTunnelSupervisor(args: TunnelSupervisorArgs): CloudTun
 
   async function pingPublicHealth(signal: AbortSignal) {
     await withDeadline(`self-ping timed out after ${formatDuration(PING_TIMEOUT_MS)}`, PING_TIMEOUT_MS, signal, async (pingSignal) => {
-      const response = await fetchImpl(`${publicUrl}/health`, { signal: pingSignal })
+      // Read each time: a heartbeat can move the identity to a new host.
+      const response = await fetchImpl(`https://${args.identity.tunnelHost}/health`, { signal: pingSignal })
       if (!response.ok) {
         throw new Error(`public /health returned ${response.status}`)
       }
@@ -257,8 +264,9 @@ export function startCloudTunnelSupervisor(args: TunnelSupervisorArgs): CloudTun
 
   async function sendHeartbeat(attempt: AbortController) {
     const startedAt = nowImpl()
+    let answer: CloudHeartbeatResponse | void
     try {
-      await withDeadline("control plane never answered", heartbeatTimeoutMs, attempt.signal, (signal) =>
+      answer = await withDeadline("control plane never answered", heartbeatTimeoutMs, attempt.signal, (signal) =>
         args.apiClient.heartbeat(args.identity.machineToken, { localUrl: args.localUrl, peerApi: PEER_API_VERSION }, { signal }))
     } catch (error) {
       attempt.signal.throwIfAborted()
@@ -268,6 +276,7 @@ export function startCloudTunnelSupervisor(args: TunnelSupervisorArgs): CloudTun
     log(`cloud: heartbeat ok in ${formatDuration(nowImpl() - startedAt)} (previous ok ${lastOkAge()})`)
     lastHeartbeatOkAt = nowImpl()
     armWatchdog(attempt)
+    if (answer?.tunnelHost) args.onTunnelHost?.(answer.tunnelHost)
   }
 
   async function startConnector(attempt: AbortController) {

@@ -11,7 +11,7 @@ import {
   type CloudHeartbeatLoop,
   type HeartbeatLoopDeps,
 } from "./heartbeat-loop"
-import type { CloudIdentity } from "./identity"
+import { normalizeTunnelHost, updateStoredTunnelHost, type CloudIdentity } from "./identity"
 import {
   startCloudTunnelSupervisor,
   type CloudTunnelSupervisor,
@@ -40,6 +40,8 @@ export interface CloudRuntimeDeps {
   apiClient?: CloudApiClient
   supervisorDeps?: TunnelSupervisorDeps
   heartbeatDeps?: HeartbeatLoopDeps
+  /** Saves an adopted tunnel host to cloud.json (updateStoredTunnelHost). */
+  saveTunnelHost?: (args: { machineToken: string; tunnelHost: string }) => Promise<unknown>
 }
 
 export function createCloudRuntime(
@@ -50,6 +52,24 @@ export function createCloudRuntime(
   const connectTokens = createConnectTokenManager()
   let supervisor: CloudTunnelSupervisor | null = null
   let heartbeatLoop: CloudHeartbeatLoop | null = null
+  const saveTunnelHost = deps.saveTunnelHost ?? ((args) => updateStoredTunnelHost(args))
+
+  /**
+   * The control plane's word on where this machine's tunnel is reached, from
+   * a heartbeat. Machine tunnels moved from tun-<id>.kanna.sh to
+   * tun-<id>.kanna-tunnel.com, and a machine paired before keeps the old
+   * host in cloud.json until told. The identity is shared with the server,
+   * so the ws-endpoint's wsUrl and the supervisor's health check follow at
+   * once; the file is updated so the next launch starts there too.
+   */
+  function adoptTunnelHost(value: string, log: (message: string) => void, warn: (message: string) => void) {
+    const tunnelHost = normalizeTunnelHost(value)
+    if (!tunnelHost || tunnelHost === identity.tunnelHost) return
+    log(`cloud: tunnel host is now ${tunnelHost} (was ${identity.tunnelHost})`)
+    identity.tunnelHost = tunnelHost
+    saveTunnelHost({ machineToken: identity.machineToken, tunnelHost }).catch((error) =>
+      warn(`cloud: could not save the new tunnel host to cloud.json: ${error instanceof Error ? error.message : String(error)}`))
+  }
 
   return {
     identity,
@@ -71,6 +91,8 @@ export function createCloudRuntime(
         })
         return
       }
+      const log = args.log ?? (() => {})
+      const warn = args.warn ?? log
       supervisor = startCloudTunnelSupervisor({
         localUrl: args.localUrl,
         identity,
@@ -78,6 +100,7 @@ export function createCloudRuntime(
         log: args.log,
         warn: args.warn,
         onTunnelUp: args.onTunnelUp,
+        onTunnelHost: (host) => adoptTunnelHost(host, log, warn),
         deps: deps.supervisorDeps,
       })
     },

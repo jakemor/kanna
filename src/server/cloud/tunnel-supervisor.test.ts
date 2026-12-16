@@ -508,3 +508,69 @@ describe("tunnel supervisor and cloudflared updates", () => {
     harness.supervisor.stop()
   })
 })
+
+describe("tunnel supervisor: a heartbeat that names a tunnel host", () => {
+  test("is reported, and the self-ping follows the identity's host as it changes", async () => {
+    const sleep = createManualSleep()
+    const connectors = createFakeConnectors()
+    const identity = { ...IDENTITY }
+    const reported: string[] = []
+    const pinged: string[] = []
+    const client: CloudApiClient = {
+      ...createFakeApi().client,
+      async heartbeat() {
+        return { ok: true, tunnelHost: "tun-m1.kanna-tunnel.com" }
+      },
+    }
+    const fetchImpl = (async (url: string) => {
+      pinged.push(url)
+      return new Response("ok")
+    }) as unknown as typeof fetch
+
+    const supervisor = startCloudTunnelSupervisor({
+      localUrl: "http://localhost:3210",
+      identity,
+      apiClient: client,
+      // As the runtime does: adopt it on the shared identity.
+      onTunnelHost: (host) => {
+        reported.push(host)
+        identity.tunnelHost = host
+      },
+      deps: { startTunnelImpl: connectors.startTunnelImpl, fetchImpl, sleepImpl: sleep.sleepImpl },
+    })
+
+    await waitFor(() => reported.length === 1)
+    expect(reported).toEqual(["tun-m1.kanna-tunnel.com"])
+    await sleep.releaseNext()
+    await waitFor(() => pinged.length === 1)
+    expect(pinged).toEqual(["https://tun-m1.kanna-tunnel.com/health"])
+    supervisor.stop()
+  })
+
+  test("an answer with no host, or none at all, reports nothing", async () => {
+    for (const answer of [{ ok: true as const }, undefined]) {
+      const sleep = createManualSleep()
+      const connectors = createFakeConnectors()
+      const reported: string[] = []
+      let beats = 0
+      const client: CloudApiClient = {
+        ...createFakeApi().client,
+        async heartbeat() {
+          beats += 1
+          return answer
+        },
+      }
+      const supervisor = startCloudTunnelSupervisor({
+        localUrl: "http://localhost:3210",
+        identity: { ...IDENTITY },
+        apiClient: client,
+        onTunnelHost: (host) => reported.push(host),
+        deps: { startTunnelImpl: connectors.startTunnelImpl, fetchImpl: okPing(), sleepImpl: sleep.sleepImpl },
+      })
+      await waitFor(() => beats === 1)
+      await Bun.sleep(5)
+      expect(reported).toEqual([])
+      supervisor.stop()
+    }
+  })
+})

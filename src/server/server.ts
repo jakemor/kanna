@@ -876,10 +876,10 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
             if (req.method !== "GET") {
               return withOriginAgentCluster(new Response(null, { status: 405, headers: { Allow: "GET" } }))
             }
-            // Proxied requests get the machine's permanent tunnel WS URL + a
-            // short-lived token so the browser's WebSocket bypasses the proxy
-            // entirely. Local requests get null → same-origin connect. The
-            // hostname is static (named tunnel), so no runtime tunnel state.
+            // Proxied requests get the machine's tunnel WS URL + a short-lived
+            // token so the browser's WebSocket bypasses the proxy entirely.
+            // Local requests get null → same-origin connect. The host is the
+            // identity's, which a heartbeat can move (cloud/index.ts).
             if (cloud && requestClass === "proxied") {
               // kanna.sh asking for the main machine: a token for a
               // read-only socket, bound to that caller, which says so in the

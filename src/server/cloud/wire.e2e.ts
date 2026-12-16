@@ -243,7 +243,7 @@ async function startHarness() {
       "--session-token", SESSION_TOKEN,
       "--github-login", GITHUB_LOGIN,
       "--cf-api-base", `http://127.0.0.1:${fakeCf!.port}`,
-      // The proxy forwards to this instead of https://tun-<id>.kanna.sh —
+      // The proxy forwards to this instead of https://tun-<id>.kanna-tunnel.com —
       // pointed straight at the kanna server, exactly where the real tunnel
       // would deliver the bytes.
       "--tunnel-origin-override", `http://127.0.0.1:${KANNA_PORT}`,
@@ -356,7 +356,9 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     expect(response.subdomain).toBe(SUBDOMAIN)
     expect(response.appOrigin).toBe(`https://${SUBDOMAIN}.kanna.sh`)
     expect(response.tunnelToken).toBe("wire-connector-token")
-    expect(response.tunnelHost).toBe(`tun-${machineId}.kanna.sh`)
+    // kanna-tunnel.com once the sibling kanna-site has the tunnel move;
+    // kanna.sh from one that does not yet.
+    expect([`tun-${machineId}.kanna-tunnel.com`, `tun-${machineId}.kanna.sh`]).toContain(response.tunnelHost)
 
     identity = {
       controlUrl: `${controlBase}/api/cloud`,
@@ -432,7 +434,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     const endpointResponse = await proxyFetch("/api/cloud/ws-endpoint")
     expect(endpointResponse.status).toBe(200)
     const endpoint = await endpointResponse.json() as CloudWsEndpointResponse
-    expect(endpoint.wsUrl).toBe(`wss://tun-${machineId}.kanna.sh/ws`)
+    expect(endpoint.wsUrl).toBe(`wss://${identity.tunnelHost}/ws`)
     expect(typeof endpoint.connectToken).toBe("string")
 
     // In production the browser dials that hostname and Cloudflare delivers
@@ -1220,7 +1222,7 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     expect(result.pairing?.subdomain).toBe(CLAIM_SUBDOMAIN)
     expect(result.pairing?.appOrigin).toBe(`https://${CLAIM_SUBDOMAIN}.kanna.sh`)
     expect(result.pairing?.tunnelToken).toBe("wire-connector-token")
-    expect(result.pairing?.tunnelHost).toBe(`tun-${claimed.machine.id}.kanna.sh`)
+    expect([`tun-${claimed.machine.id}.kanna-tunnel.com`, `tun-${claimed.machine.id}.kanna.sh`]).toContain(result.pairing?.tunnelHost ?? "")
     expect(result.pairing?.machineToken).toBeTruthy()
 
     // The credentials are handed out exactly once.

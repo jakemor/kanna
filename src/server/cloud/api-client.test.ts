@@ -80,6 +80,23 @@ describe("cloud api client", () => {
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ localUrl: "http://localhost:3210" })
   })
 
+  test("heartbeat answers with the tunnel host the control plane names", async () => {
+    const { fetchImpl } = fakeFetch(() => Response.json({ ok: true, tunnelHost: "tun-m1.kanna-tunnel.com" }))
+    const client = createCloudApiClient({ fetchImpl, controlUrl: "http://cp/api/cloud" })
+    expect(await client.heartbeat("token", { localUrl: "http://localhost:3210" })).toEqual({
+      ok: true,
+      tunnelHost: "tun-m1.kanna-tunnel.com",
+    })
+  })
+
+  test("a heartbeat answered without a host, or without JSON, still landed", async () => {
+    for (const answer of [() => Response.json({ ok: true }), () => new Response("ok"), () => Response.json({ ok: true, tunnelHost: 7 })]) {
+      const { fetchImpl } = fakeFetch(answer)
+      const client = createCloudApiClient({ fetchImpl, controlUrl: "http://cp/api/cloud" })
+      expect(await client.heartbeat("token", { localUrl: "http://localhost:3210" })).toEqual({ ok: true })
+    }
+  })
+
   test("heartbeat surfaces 401 (revoked machine)", async () => {
     const { fetchImpl } = fakeFetch(() => Response.json({ error: "Unauthorized" }, { status: 401 }))
     const client = createCloudApiClient({ fetchImpl, controlUrl: "http://cp/api/cloud" })

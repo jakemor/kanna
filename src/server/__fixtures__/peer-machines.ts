@@ -232,7 +232,7 @@ export function identityFor(subdomain: string): CloudIdentity {
     subdomain,
     appOrigin: `https://${subdomain}.kanna.sh`,
     tunnelToken: "connector",
-    tunnelHost: `tun-${subdomain}.kanna.sh`,
+    tunnelHost: `tun-${subdomain}.kanna-tunnel.com`,
     enabled: true,
   }
 }

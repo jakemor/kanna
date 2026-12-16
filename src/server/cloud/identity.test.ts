@@ -6,7 +6,9 @@ import { DEFAULT_CLOUD_CONTROL_URL } from "../../shared/cloud-api"
 import {
   deleteCloudIdentity,
   normalizeCloudIdentity,
+  normalizeTunnelHost,
   readCloudIdentity,
+  updateStoredTunnelHost,
   writeCloudIdentity,
   type CloudIdentity,
 } from "./identity"
@@ -177,5 +179,38 @@ describe("direct mode (dev-boxes)", () => {
     if (!identity) throw new Error("expected identity")
     await writeCloudIdentity(identity, filePath)
     expect(await readCloudIdentity(filePath)).toEqual(identity)
+  })
+})
+
+describe("a tunnel host the control plane names", () => {
+  test("normalizeTunnelHost takes a plain DNS name, lowercased, and nothing else", () => {
+    expect(normalizeTunnelHost(" TUN-m1.Kanna-Tunnel.com ")).toBe("tun-m1.kanna-tunnel.com")
+    expect(normalizeTunnelHost("tun-0b8f6a52-3c1d-4e7a-9f20-5d6c7b8a9e10.kanna-tunnel.com")).toBe(
+      "tun-0b8f6a52-3c1d-4e7a-9f20-5d6c7b8a9e10.kanna-tunnel.com",
+    )
+    for (const bad of ["", "localhost", "https://tun-m1.kanna-tunnel.com", "tun-m1.kanna-tunnel.com:443", "tun-m1.kanna-tunnel.com/ws", "a@b.com", "-x.com", "x..com", 42, null]) {
+      expect(normalizeTunnelHost(bad), String(bad)).toBeNull()
+    }
+  })
+
+  test("updateStoredTunnelHost rewrites cloud.json, keeping the rest of the pairing", async () => {
+    const filePath = await tempFilePath()
+    await writeCloudIdentity(IDENTITY, filePath)
+    expect(await updateStoredTunnelHost({ machineToken: "machine-token", tunnelHost: "tun-m1.kanna-tunnel.com" }, filePath)).toBe(true)
+    expect(await readCloudIdentity(filePath)).toEqual({ ...IDENTITY, tunnelHost: "tun-m1.kanna-tunnel.com" })
+    expect((await stat(filePath)).mode & 0o777).toBe(0o600)
+    // Already there: no write.
+    expect(await updateStoredTunnelHost({ machineToken: "machine-token", tunnelHost: "tun-m1.kanna-tunnel.com" }, filePath)).toBe(false)
+  })
+
+  test("leaves a pairing written since alone, and a missing file missing", async () => {
+    const filePath = await tempFilePath()
+    await writeCloudIdentity({ ...IDENTITY, machineToken: "newer-pairing" }, filePath)
+    expect(await updateStoredTunnelHost({ machineToken: "machine-token", tunnelHost: "tun-m1.kanna-tunnel.com" }, filePath)).toBe(false)
+    expect((await readCloudIdentity(filePath))?.tunnelHost).toBe("tun-m1.kanna.sh")
+
+    const missing = await tempFilePath()
+    expect(await updateStoredTunnelHost({ machineToken: "machine-token", tunnelHost: "tun-m1.kanna-tunnel.com" }, missing)).toBe(false)
+    expect(await readCloudIdentity(missing)).toBeNull()
   })
 })

@@ -543,10 +543,15 @@ export function computeSidebarThreadSections(
    */
   pendingSends?: PendingSendTimes,
 ): SidebarThreadSections {
-  // Pins stay in one section when status or activity changes.
+  // Pins stay in one section when status or activity changes. Within it they
+  // sort exactly like Relevant, where you left off first, not in pin order: a
+  // pin says "keep this at hand", and the one you were just in is the one you
+  // reach for, so the same chat tops both lists.
   const pinned = threads
     .filter((thread) => !thread.archived && thread.row.pinnedAt != null)
-    .sort((left, right) => left.row.pinnedAt! - right.row.pinnedAt! || left.chatId.localeCompare(right.chatId))
+    .sort((left, right) =>
+      relevantSortKey(right, draftStartTimes) - relevantSortKey(left, draftStartTimes)
+      || left.chatId.localeCompare(right.chatId))
   const unpinned = threads.filter((thread) => thread.row.pinnedAt == null)
   const review = getReviewThreads(unpinned, pendingSends)
   const inProgress = getInProgressThreads(

@@ -281,6 +281,17 @@ describe("getChannelPeekGroups", () => {
     ])
   })
 
+  test("orders pinned chats like Relevant: a draft first, then newest activity", () => {
+    const pinned = (draftStartTimes?: Map<string, number>) => getChannelPeekGroups(project("p", [
+      chat("pinned-first", NOW - 3 * DAY, { pinnedAt: 1 }),
+      chat("pinned-second", NOW - DAY, { pinnedAt: 2 }),
+      chat("pinned-third", NOW - 2 * DAY, { pinnedAt: 3 }),
+    ]), NOW, draftStartTimes).find((group) => group.key === "pinned")!.threads.map((thread) => thread.chatId)
+    expect(pinned()).toEqual(["pinned-second", "pinned-third", "pinned-first"])
+    expect(pinned(new Map([["pinned-first", NOW - 60_000]])))
+      .toEqual(["pinned-first", "pinned-second", "pinned-third"])
+  })
+
   test("is the latest day alone for a project with nothing pressing", () => {
     expect(peek([chat("a", NOW - DAY), chat("b", NOW - 9 * DAY)])).toEqual([["Yesterday", ["a"]]])
   })

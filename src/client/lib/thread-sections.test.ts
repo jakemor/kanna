@@ -865,14 +865,14 @@ describe("stabilizeSidebarThreads", () => {
 describe("pinned sidebar chats", () => {
   test("pins stay separate from status, drafts, and date buckets", () => {
     const data = makeData([
-      makeChatRow({ chatId: "running", title: "Running", pinnedAt: 1, status: "running", lastMessageAt: NOW }),
-      makeChatRow({ chatId: "review", title: "Review", pinnedAt: 2, unread: true, lastMessageAt: NOW }),
-      makeChatRow({ chatId: "relevant", title: "Relevant", pinnedAt: 3, uncommittedWork: true, lastMessageAt: NOW }),
+      makeChatRow({ chatId: "running", title: "Running", pinnedAt: 1, status: "running", lastMessageAt: NOW - 3 }),
+      makeChatRow({ chatId: "review", title: "Review", pinnedAt: 2, unread: true, lastMessageAt: NOW - 2 }),
+      makeChatRow({ chatId: "relevant", title: "Relevant", pinnedAt: 3, uncommittedWork: true, lastMessageAt: NOW - 1 }),
       makeChatRow({ chatId: "empty", title: "Empty", pinnedAt: 4 }),
     ], [makeChatRow({ chatId: "archived", title: "Archived", pinnedAt: 5, lastMessageAt: NOW })])
     const threads = flattenSidebarThreads(data)
     const sections = computeSidebarThreadSections(threads, NOW, new Map([["empty", NOW]]), new Map([["review", NOW + 1]]))
-    expect(sections.pinned.map((thread) => thread.chatId)).toEqual(["running", "review", "relevant", "empty"])
+    expect(sections.pinned.map((thread) => thread.chatId)).toEqual(["empty", "relevant", "review", "running"])
     expect(sections.inProgress).toEqual([])
     expect(mergeRelevantThreads(sections)).toEqual([])
     expect(sections.buckets).toEqual([])
@@ -887,7 +887,35 @@ describe("pinned sidebar chats", () => {
     const sections = computeSidebarThreadSections(flattenSidebarThreads(focusSidebarData(data, focused)), NOW)
     expect(sections.pinned.map((thread) => thread.chatId)).toEqual(["chat-1"])
     const all = computeSidebarThreadSections(flattenSidebarThreads(focusSidebarData(data, null)), NOW)
-    expect(all.pinned.map((thread) => thread.chatId)).toEqual(["chat-1", "chat-4"])
+    expect(all.pinned.map((thread) => thread.chatId)).toEqual(["chat-4", "chat-1"])
+  })
+
+  test("sorts like Relevant: newest activity first, whatever the pin order", () => {
+    const data = makeData([
+      makeChatRow({ chatId: "pinned-first", title: "Pinned first", pinnedAt: 1, lastMessageAt: NOW - 3_000 }),
+      makeChatRow({ chatId: "pinned-last", title: "Pinned last", pinnedAt: 3, lastMessageAt: NOW - 2_000 }),
+      makeChatRow({ chatId: "agent-replied", title: "Agent replied", pinnedAt: 2, lastMessageAt: NOW - 5_000, lastAgentMessageAt: NOW - 1_000 }),
+      makeChatRow({ chatId: "tie-b", title: "Tie B", pinnedAt: 4, lastMessageAt: NOW - 4_000 }),
+      makeChatRow({ chatId: "tie-a", title: "Tie A", pinnedAt: 5, lastMessageAt: NOW - 4_000 }),
+    ])
+    const sections = computeSidebarThreadSections(flattenSidebarThreads(data), NOW)
+    expect(sections.pinned.map((thread) => thread.chatId))
+      .toEqual(["agent-replied", "pinned-last", "pinned-first", "tie-a", "tie-b"])
+  })
+
+  test("a draft puts its pinned chat first, from when the draft started", () => {
+    const data = makeData([
+      makeChatRow({ chatId: "fresh", title: "Fresh", pinnedAt: 1, lastMessageAt: NOW - 1_000 }),
+      makeChatRow({ chatId: "drafted", title: "Drafted", pinnedAt: 2, lastMessageAt: NOW - 7 * 86_400_000 }),
+      makeChatRow({ chatId: "old-draft", title: "Old draft", pinnedAt: 3, lastMessageAt: NOW - 2_000 }),
+    ])
+    const sections = computeSidebarThreadSections(
+      flattenSidebarThreads(data),
+      NOW,
+      // A 0 start (a draft from before the stamp) falls back to activity.
+      new Map([["drafted", NOW - 500], ["old-draft", 0]]),
+    )
+    expect(sections.pinned.map((thread) => thread.chatId)).toEqual(["drafted", "fresh", "old-draft"])
   })
 
   test("pin changes survive snapshot comparison and unpin restores normal sections", () => {

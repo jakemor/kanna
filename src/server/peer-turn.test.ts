@@ -569,12 +569,14 @@ describe("over the worker's socket", () => {
    * A socket that is a script: the test pushes `peer.turn` events at the turn's
    * subscription, or says the worker serves none.
    */
-  function socket() {
+  function socket(options: { unavailable?: Error } = {}) {
     const listeners: Array<{ machine: string; chatId: string; listener: Parameters<PeerSocketPool["subscribe"]>[2]; closed: boolean }> = []
     const sockets: Pick<PeerSocketPool, "subscribe"> = {
       subscribe(machine, topic, listener) {
         const held = { machine, chatId: topic.type === "chat" ? topic.chatId : "", listener, closed: false }
         listeners.push(held)
+        // As the pool does for a worker already known to serve no socket: told before subscribe returns.
+        if (options.unavailable) listener.unavailable?.(options.unavailable)
         return () => { held.closed = true }
       },
     }
@@ -632,6 +634,16 @@ describe("over the worker's socket", () => {
     const done = await events
     expect(fake.of("read_chat").length).toBeGreaterThanOrEqual(2)
     expect(result(done)).toMatchObject({ subtype: "success" })
+  })
+
+  test("a worker already known to serve no socket, told inside subscribe, is read on a timer and unsubscribed", async () => {
+    const fake = worker([page("completed", [reply(1, "Done.")]), page("completed")])
+    const wire = socket({ unavailable: new Error("Not found.") })
+    const done = await collect(start(fake, { sockets: wire.sockets }))
+    expect(result(done)).toMatchObject({ subtype: "success" })
+    expect(texts(done).at(-1)).toBe("Done.")
+    expect(wire.listeners).toHaveLength(1)
+    expect(wire.listeners[0]!.closed).toBe(true)
   })
 
   test("the link to this machine cut on the worker ends the turn with an error", async () => {

@@ -329,24 +329,30 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
        */
       const settleOverSocket = (at: PeerPosition) => new Promise<string | null>((resolve, reject) => {
         let timer: ReturnType<typeof setTimeout> | null = null
-        const finish = (status: string | null) => {
+        // The pool tells a new subscriber at once when the worker is already
+        // known to serve no socket, so this can end inside `subscribe`, before
+        // it returns the unsubscribe. `done` has that one run when it does.
+        let done = false
+        let unsubscribe = () => {}
+        const stop = () => {
+          done = true
           if (timer) clearTimeout(timer)
           signal.removeEventListener("abort", onAbort)
           unsubscribe()
+        }
+        const finish = (status: string | null) => {
+          stop()
           resolve(status)
         }
         const onAbort = () => {
-          if (timer) clearTimeout(timer)
-          unsubscribe()
+          stop()
           reject(signal.reason)
         }
-        const unsubscribe = args.sockets!.subscribe(remote.machine, { type: "chat", chatId: at.chatId }, {
+        unsubscribe = args.sockets!.subscribe(remote.machine, { type: "chat", chatId: at.chatId }, {
           turn(event) {
             if (event.chatId !== at.chatId) return
             if (event.canWrite === false) {
-              if (timer) clearTimeout(timer)
-              signal.removeEventListener("abort", onAbort)
-              unsubscribe()
+              stop()
               reject(new Error(CUT_OFF(remote.machine)))
               return
             }
@@ -356,7 +362,8 @@ export function startPeerTurn(args: PeerTurnArgs): HarnessTurn {
           },
           unavailable: () => finish(null),
         })
-        if (signal.aborted) onAbort()
+        if (done) unsubscribe()
+        else if (signal.aborted) onAbort()
         else signal.addEventListener("abort", onAbort, { once: true })
       })
 

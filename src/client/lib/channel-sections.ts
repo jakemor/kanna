@@ -85,7 +85,8 @@ export interface ChannelSection {
  * of the rows already does.
  *
  * Pinned holds the channels pinned in their own right (`pinnedAt`, kept by
- * the server with the project) and nothing else. A
+ * the server with the project) and nothing else, sorted like Relevant rather
+ * than in pin order. A
  * pinned chat is not a pinned project: its pin is set aside here, and the chat
  * counts toward its project by status and age like any other.
  *
@@ -130,12 +131,6 @@ export function computeChannelSections(
     .sort((left, right) => right.lastActivityAt - left.lastActivityAt)
   const recentFrom = startOfDayDaysAgo(nowMs, RECENT_CHANNEL_DAYS - 1)
 
-  // In the order they were pinned, which the server records with the project.
-  const pinnedChannelIds = projectGroups
-    .filter((group) => group.pinnedAt != null)
-    .sort((left, right) => left.pinnedAt! - right.pinnedAt! || left.groupKey.localeCompare(right.groupKey))
-    .map((group) => group.groupKey)
-
   // Each project's latest chat with a message, and the latest it was touched
   // at all, a draft counting from when it was started (as the Chats view's
   // Relevant sorts). The first decides the 72-hour fallback, the second the
@@ -153,6 +148,16 @@ export function computeChannelSections(
       raise(relevantSortByProject, thread.projectId, draftAt || thread.lastActivityAt)
     }
   }
+  // Pinned channels never leave Pinned, but within it they sort by the same
+  // key as Relevant below, newest first, not in pin order: one rule for every
+  // channel near the top (where you left off comes first), and the one pinned
+  // chats follow inside a channel. A pinned channel with no chats goes last.
+  const pinnedChannelIds = projectGroups
+    .filter((group) => group.pinnedAt != null)
+    .map((group) => group.groupKey)
+    .sort((left, right) =>
+      (relevantSortByProject.get(right) ?? 0) - (relevantSortByProject.get(left) ?? 0)
+      || left.localeCompare(right))
   // Waiting on you, or a draft never sent: outstanding whatever git says.
   const outstanding = new Set(projectIdsOf([
     ...sections.review,

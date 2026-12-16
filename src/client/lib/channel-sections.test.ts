@@ -153,6 +153,30 @@ describe("computeChannelSections", () => {
     ])
   })
 
+  test("orders pinned channels like Relevant: newest activity first, whatever the pin order", () => {
+    expect(sectionsOf([
+      project("pinned-first", [chat("a", NOW - 3 * DAY)]),
+      project("pinned-second", [chat("b", NOW - 2 * DAY), chat("c", NOW - 9 * DAY)]),
+      project("pinned-third", [chat("d", NOW - 9 * DAY), chat("e", NOW - DAY)]),
+      project("tie-b", [chat("f", NOW - 5 * DAY)]),
+      project("tie-a", [chat("g", NOW - 5 * DAY)]),
+      project("pinned-empty", []),
+    ], { "pinned-first": 1, "pinned-second": 2, "pinned-third": 3, "tie-b": 4, "tie-a": 5, "pinned-empty": 0 })).toEqual([
+      ["Pinned", ["pinned-third", "pinned-second", "pinned-first", "tie-a", "tie-b", "pinned-empty"]],
+    ])
+  })
+
+  test("a draft in one of a pinned channel's chats moves it up, from when the draft started", () => {
+    const groups = [
+      project("fresh", [chat("a", NOW - DAY)], null),
+      project("drafted", [chat("b", NOW - 9 * DAY)], null),
+    ].map((group, index) => ({ ...group, pinnedAt: index + 1 }))
+    const pinned = (draftStartTimes?: Map<string, number>) => computeChannelSections(groups, NOW, draftStartTimes)
+      .find((section) => section.key === "pinned")!.groups.map((group) => group.groupKey)
+    expect(pinned()).toEqual(["fresh", "drafted"])
+    expect(pinned(new Map([["b", NOW - 60_000]]))).toEqual(["drafted", "fresh"])
+  })
+
   test("Relevant is a repo with work not yet committed or pushed", () => {
     expect(sectionsOf([
       project("dirty", [chat("a", NOW - 30 * DAY)], { ...CLEAN, dirty: true }),

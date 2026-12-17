@@ -1,6 +1,23 @@
 import { describe, expect, test } from "bun:test"
 import { fallbackTitleFromMessage, generateTitleForChatDetailed } from "./generate-title"
-import { getQuickResponseWorkspace, QuickResponseAdapter } from "./quick-response"
+import { claudeStructuredOptions, getQuickResponseWorkspace, QuickResponseAdapter } from "./quick-response"
+
+describe("claudeStructuredOptions", () => {
+  test("loads no MCP servers or claude.ai connectors", () => {
+    const options = claudeStructuredOptions({
+      cwd: "/tmp",
+      schema: { type: "object", properties: {} },
+      executablePath: "/usr/bin/claude",
+      env: { HOME: "/home/test" },
+    })
+    expect(options.tools).toEqual([])
+    expect(options.mcpServers).toEqual({})
+    expect(options.strictMcpConfig).toBe(true)
+    expect(options.settings.disableClaudeAiConnectors).toBe(true)
+    expect(options.env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false")
+    expect(options.env.HOME).toBe("/home/test")
+  })
+})
 
 describe("QuickResponseAdapter", () => {
   test("returns the SDK structured result when configured and it validates", async () => {

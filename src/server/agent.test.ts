@@ -1889,6 +1889,11 @@ describe("AgentCoordinator claude integration", () => {
     expect(claudeToolset(true)).toContain("EnterPlanMode")
   })
 
+  test("claudeToolset keeps ToolSearch so MCP tools stay deferred", () => {
+    expect(claudeToolset(false)).toContain("ToolSearch")
+    expect(claudeToolset(true)).toContain("ToolSearch")
+  })
+
   test("passes Claude fast mode as a service tier and toggles it mid-session", async () => {
     const events = new AsyncEventQueue<any>()
     const startSessionCalls: Array<{ serviceTier?: string }> = []

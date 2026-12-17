@@ -125,7 +125,7 @@ export function claudeStructuredOptions(args: {
       type: "json_schema" as const,
       schema: args.schema,
     },
-    env: { ...args.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+    env: { ...args.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false" } as NodeJS.ProcessEnv,
   }
 }
 

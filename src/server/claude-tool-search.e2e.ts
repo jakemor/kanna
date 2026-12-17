@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
-import { claudeToolset } from "./agent"
+import { claudeLaunchOptions, claudeToolset } from "./agent"
 import { requireClaudeExecutable } from "./claude-executable"
 
 /*
@@ -16,8 +16,10 @@ import { requireClaudeExecutable } from "./claude-executable"
  *
  *   bun test ./src/server/claude-tool-search.e2e.ts
  *
- * The MCP server is in-process and synthetic and no settings files are
- * loaded, so the result doesn't depend on the machine's own MCP config.
+ * The MCP server is in-process and synthetic, no settings files are loaded,
+ * and the machine's own MCP servers and claude.ai connectors are switched off
+ * (`claudeLaunchOptions` with `disablePreconfiguredMcp`), so the result
+ * doesn't depend on the machine's MCP config.
  */
 const TOOL_COUNT = 200
 const DESCRIPTION = "Looks up a record in the reporting warehouse by its identifier and returns every field on it, "
@@ -44,6 +46,7 @@ test("MCP tool schemas stay out of the context until a tool is needed", async ()
       tools: claudeToolset(false),
       mcpServers: { bulk },
       settingSources: [],
+      ...claudeLaunchOptions({ disablePreconfiguredMcp: true, env: process.env }),
       maxTurns: 1,
       pathToClaudeCodeExecutable,
     },

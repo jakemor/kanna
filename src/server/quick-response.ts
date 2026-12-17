@@ -94,24 +94,50 @@ function structuredOutputFromSdkMessage(message: unknown): unknown | null {
   return null
 }
 
+/**
+ * A quick response needs no tools, so it loads no MCP servers either. With
+ * `tools: []` there is no ToolSearch to defer them, and Claude Code would
+ * inline the schemas of every server in `~/.claude.json`, `.mcp.json`,
+ * plugins and claude.ai connectors into each title request, and wait on
+ * their connections inside a 5-second budget. `strictMcpConfig` with no
+ * `mcpServers` drops the configured servers; connectors are fetched apart
+ * from that config and need their own two switches.
+ */
+export function claudeStructuredOptions(args: {
+  cwd: string
+  schema: JsonSchema
+  executablePath: string
+  env: NodeJS.ProcessEnv
+}) {
+  return {
+    cwd: args.cwd,
+    pathToClaudeCodeExecutable: args.executablePath,
+    // Family alias — the harness resolves it to the latest haiku release.
+    model: "haiku",
+    tools: [] as string[],
+    mcpServers: {},
+    strictMcpConfig: true,
+    settings: { disableClaudeAiConnectors: true },
+    systemPrompt: "",
+    effort: "low" as const,
+    permissionMode: "bypassPermissions" as const,
+    outputFormat: {
+      type: "json_schema" as const,
+      schema: args.schema,
+    },
+    env: { ...args.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+  }
+}
+
 export async function runClaudeStructured(args: Omit<StructuredQuickResponseArgs<unknown>, "parse">): Promise<unknown | null> {
   const q = query({
     prompt: args.prompt,
-    options: {
+    options: claudeStructuredOptions({
       cwd: args.cwd,
-      pathToClaudeCodeExecutable: await requireClaudeExecutable(),
-      // Family alias — the harness resolves it to the latest haiku release.
-      model: "haiku",
-      tools: [],
-      systemPrompt: "",
-      effort: "low",
-      permissionMode: "bypassPermissions",
-      outputFormat: {
-        type: "json_schema",
-        schema: args.schema,
-      },
-      env: { ...process.env },
-    },
+      schema: args.schema,
+      executablePath: await requireClaudeExecutable(),
+      env: process.env,
+    }),
   })
 
   try {

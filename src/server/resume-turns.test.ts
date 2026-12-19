@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { resumeInterruptedTurns } from "./resume-turns"
 import type { ChatRecord, StoreState } from "./events"
+import type { OomKill } from "./out-of-memory"
 
 function createChat(id: string, overrides?: Partial<ChatRecord>): ChatRecord {
   return {
@@ -19,7 +20,7 @@ function createChat(id: string, overrides?: Partial<ChatRecord>): ChatRecord {
   }
 }
 
-function createDeps(chats: ChatRecord[], options?: { resume?: (chatId: string) => Promise<boolean> }) {
+function createDeps(chats: ChatRecord[], options?: { resume?: (chatId: string, oom?: OomKill) => Promise<boolean> }) {
   const state = {
     projectsById: new Map(),
     projectIdsByPath: new Map(),
@@ -39,12 +40,13 @@ function createDeps(chats: ChatRecord[], options?: { resume?: (chatId: string) =
         setTurnResumePending: async (chatId: string, pending: boolean) => {
           if (!pending) cleared.push(chatId)
           delete state.chatsById.get(chatId)!.resumePending
+          delete state.chatsById.get(chatId)!.resumeOom
         },
       },
       agent: {
-        resumeInterruptedTurn: async (chatId: string) => {
+        resumeInterruptedTurn: async (chatId: string, oom?: OomKill) => {
           attempted.push(chatId)
-          return await (options?.resume?.(chatId) ?? Promise.resolve(true))
+          return await (options?.resume?.(chatId, oom) ?? Promise.resolve(true))
         },
       },
       onError: (chatId: string, error: unknown) => {
@@ -115,5 +117,25 @@ describe("resumeInterruptedTurns", () => {
     })
 
     expect(await resumeInterruptedTurns(deps)).toEqual([])
+  })
+
+  test("hands a shutdown's out-of-memory kill to the resume, though the marker is cleared first", async () => {
+    const oom: OomKill = { at: 1_000, process: "Kanna's service", cause: "shutdown" }
+    const received: Array<OomKill | undefined> = []
+    const { deps, cleared } = createDeps([
+      createChat("oom", { resumePending: true, resumeOom: oom, lastTurnStartedAt: 1 }),
+      createChat("plain", { resumePending: true, lastTurnStartedAt: 2 }),
+    ], {
+      resume: async (_chatId, kill) => {
+        received.push(kill)
+        return true
+      },
+    })
+
+    await resumeInterruptedTurns(deps)
+
+    expect(cleared).toEqual(["oom", "plain"])
+    expect(received).toEqual([oom, undefined])
+    expect(deps.store.state.chatsById.get("oom")?.resumeOom).toBeUndefined()
   })
 })

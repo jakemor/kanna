@@ -24,6 +24,7 @@ import type { SubagentActivityUpdate } from "./background-tasks"
 import type { ChatAttachment, TranscriptEntry } from "../shared/types"
 import type { SessionArtifactStatus } from "./session-artifacts"
 import { timestamped } from "./transcript"
+import { outOfMemoryResumeMessage, OutOfMemoryWatch, type OomKill } from "./out-of-memory"
 import { createKannaToolGateway } from "./kanna-tool-gateway"
 import { runKannaToolCli } from "./kanna-tool-cli"
 
@@ -3081,6 +3082,284 @@ describe("AgentCoordinator restart resume", () => {
   })
 })
 
+describe("AgentCoordinator out-of-memory resume", () => {
+  /** A Linux watch over a fake cgroup `oom_kill` counter, at a fake time. */
+  function fakeOomWatch() {
+    let kills = 0
+    let now = Date.UTC(2026, 11, 19, 14, 0, 0)
+    const watch = new OutOfMemoryWatch({
+      platform: "linux",
+      counter: { source: "cgroup", read: () => kills },
+      now: () => now,
+    })
+    return {
+      watch,
+      /** The kernel OOM-kills something in Kanna's cgroup. */
+      kill: () => { kills += 1 },
+      advance: (ms: number) => { now += ms },
+      now: () => now,
+    }
+  }
+
+  const SIGKILLED = "Codex app-server was killed by SIGKILL"
+
+  /** Codex turns whose streams the test ends: each `die()` ends the oldest open one as killed. */
+  function fakeCodex() {
+    const contents: string[] = []
+    const streams: AsyncEventQueue<any>[] = []
+    const manager = {
+      getSessionPids: () => new Map<string, number>(),
+      async startSession() {},
+      async startTurn(args: { content: string }): Promise<HarnessTurn> {
+        contents.push(args.content)
+        const stream = new AsyncEventQueue<any>()
+        streams.push(stream)
+        return { provider: "codex", stream, interrupt: async () => {}, close: () => stream.close() }
+      },
+    }
+    return {
+      manager,
+      contents,
+      die(message = SIGKILLED) {
+        const stream = streams.shift()!
+        stream.push({
+          type: "transcript",
+          entry: timestamped({ kind: "result", subtype: "error", isError: true, durationMs: 0, result: message }),
+        })
+        stream.close()
+      },
+    }
+  }
+
+  function storeRecordingFailures() {
+    const store = createFakeStore()
+    const failures: string[] = []
+    Object.assign(store, { recordTurnFailed: async (_chatId: string, error: string) => { failures.push(error) } })
+    return { store, failures }
+  }
+
+  const errorResults = (messages: TranscriptEntry[]) => messages
+    .filter((entry): entry is Extract<TranscriptEntry, { kind: "result" }> => entry.kind === "result" && entry.isError)
+    .map((entry) => entry.result)
+
+  test("a turn whose process was OOM-killed is resumed once, told why, with a note in the transcript", async () => {
+    const oom = fakeOomWatch()
+    const codex = fakeCodex()
+    const { store } = storeRecordingFailures()
+    const coordinator = new AgentCoordinator({
+      store: store as never,
+      onStateChange: () => {},
+      codexManager: codex.manager as never,
+      outOfMemory: oom.watch,
+    })
+
+    await coordinator.send({ type: "chat.send", chatId: "chat-1", provider: "codex", content: "run the ingest" })
+    await waitFor(() => coordinator.activeTurns.has("chat-1"))
+
+    oom.kill()
+    codex.die()
+    await waitFor(() => codex.contents.length === 2)
+
+    const kill: OomKill = { at: oom.now(), process: "the Codex process (`codex app-server`)", cause: "turn" }
+    expect(codex.contents[1]).toContain(outOfMemoryResumeMessage(kill))
+    expect(store.chat.lastOomAt).toBe(kill.at)
+    // The raw "killed by SIGKILL" becomes a note that says what happened.
+    expect(errorResults(store.messages)).toEqual([
+      "The machine ran out of memory at about 2026-12-19T14:00:00Z, and the out-of-memory killer killed the Codex process (`codex app-server`). Kanna resumed the turn and told the agent to cut its memory use rather than relaunch the same workload.",
+    ])
+    // Wire-only: the only prompt in the transcript is the one the user typed.
+    expect(store.messages.filter((entry) => entry.kind === "user_prompt")).toHaveLength(1)
+    await waitFor(() => coordinator.activeTurns.has("chat-1"))
+  })
+
+  test("a second OOM kill soon after fails the turn instead of resuming it again", async () => {
+    const oom = fakeOomWatch()
+    const codex = fakeCodex()
+    const { store, failures } = storeRecordingFailures()
+    const coordinator = new AgentCoordinator({
+      store: store as never,
+      onStateChange: () => {},
+      codexManager: codex.manager as never,
+      outOfMemory: oom.watch,
+    })
+
+    await coordinator.send({ type: "chat.send", chatId: "chat-1", provider: "codex", content: "run the ingest" })
+    await waitFor(() => coordinator.activeTurns.has("chat-1"))
+    oom.kill()
+    codex.die()
+    await waitFor(() => codex.contents.length === 2)
+    await waitFor(() => coordinator.activeTurns.has("chat-1"))
+
+    oom.advance(5 * 60_000)
+    oom.kill()
+    codex.die()
+    await waitFor(() => !coordinator.activeTurns.has("chat-1") && failures.length === 2)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(codex.contents).toHaveLength(2)
+    expect(failures[1]).toBe(
+      "The machine ran out of memory twice within 30 minutes while this chat was working (about 2026-12-19T14:00:00Z and 2026-12-19T14:05:00Z). Kanna did not resume the turn again, so the same workload doesn't keep exhausting memory. Reduce what it runs at once before asking the agent to continue.",
+    )
+    expect(errorResults(store.messages)[1]).toBe(failures[1])
+  })
+
+  test("a SIGKILL with no OOM kill behind it fails the turn as before", async () => {
+    const oom = fakeOomWatch()
+    const codex = fakeCodex()
+    const { store, failures } = storeRecordingFailures()
+    const coordinator = new AgentCoordinator({
+      store: store as never,
+      onStateChange: () => {},
+      codexManager: codex.manager as never,
+      outOfMemory: oom.watch,
+    })
+
+    await coordinator.send({ type: "chat.send", chatId: "chat-1", provider: "codex", content: "run it" })
+    await waitFor(() => coordinator.activeTurns.has("chat-1"))
+    codex.die()
+    await waitFor(() => failures.length === 1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(failures).toEqual([SIGKILLED])
+    expect(codex.contents).toHaveLength(1)
+    expect(store.chat.lastOomAt).toBeUndefined()
+  })
+
+  test("a Claude CLI the OOM killer took down is resumed in a new session", async () => {
+    const oom = fakeOomWatch()
+    const { store } = storeRecordingFailures()
+    store.chat.provider = "claude"
+    const prompts: string[] = []
+    let sessions = 0
+    const coordinator = new AgentCoordinator({
+      store: store as never,
+      onStateChange: () => {},
+      outOfMemory: oom.watch,
+      checkSessionArtifact: () => "present" as SessionArtifactStatus,
+      startClaudeSession: async () => {
+        sessions += 1
+        const first = sessions === 1
+        const stream = new AsyncEventQueue<any>()
+        let failed = false
+        return {
+          provider: "claude",
+          stream: {
+            async *[Symbol.asyncIterator]() {
+              for await (const event of stream) yield event
+              if (failed) throw new Error("Claude Code process terminated by signal SIGKILL")
+            },
+          },
+          getAccountInfo: async () => null,
+          interrupt: async () => {},
+          close: () => stream.close(),
+          setModel: async () => {},
+          setPermissionMode: async () => {},
+          sendPrompt: async (content: string) => {
+            prompts.push(content)
+            if (first) {
+              oom.kill()
+              failed = true
+              stream.close()
+            }
+          },
+        }
+      },
+    })
+
+    await coordinator.send({ type: "chat.send", chatId: "chat-1", provider: "claude", content: "run the ingest" })
+    await waitFor(() => prompts.length === 2)
+
+    expect(sessions).toBe(2)
+    expect(prompts[1]).toContain("The machine ran out of memory at about 2026-12-19T14:00:00Z, and the out-of-memory killer killed the Claude Code process (`claude`) with SIGKILL")
+    expect(store.chat.lastOomAt).toBe(oom.now())
+  })
+
+  test("a shutdown right after an OOM kill marks the turn's resume as out of memory", async () => {
+    const oom = fakeOomWatch()
+    const codex = fakeCodex()
+    const store = createFakeStore()
+    const coordinator = new AgentCoordinator({
+      store: store as never,
+      onStateChange: () => {},
+      codexManager: codex.manager as never,
+      outOfMemory: oom.watch,
+    })
+
+    await coordinator.send({ type: "chat.send", chatId: "chat-1", provider: "codex", content: "run the ingest" })
+    await waitFor(() => coordinator.activeTurns.has("chat-1"))
+    oom.kill()
+    oom.advance(2_000)
+    await coordinator.interruptForShutdown()
+
+    expect(store.chat.resumePending).toBe(true)
+    expect(store.chat.resumeOom).toEqual({ at: oom.now(), process: "Kanna's service", cause: "shutdown" })
+  })
+
+  function claudeResumeHarness() {
+    const prompts: string[] = []
+    const { store, failures } = storeRecordingFailures()
+    store.chat.provider = "claude"
+    store.chat.sessionToken = "session-1"
+    store.chat.lastModel = "opus"
+    let sessions = 0
+    const coordinator = new AgentCoordinator({
+      store: store as never,
+      onStateChange: () => {},
+      outOfMemory: fakeOomWatch().watch,
+      checkSessionArtifact: () => "present" as SessionArtifactStatus,
+      startClaudeSession: async () => {
+        sessions += 1
+        const events = new AsyncEventQueue<any>()
+        return {
+          provider: "claude",
+          stream: events,
+          getAccountInfo: async () => null,
+          interrupt: async () => {},
+          close: () => events.close(),
+          setModel: async () => {},
+          setPermissionMode: async () => {},
+          sendPrompt: async (content: string) => { prompts.push(content) },
+        }
+      },
+    })
+    return { coordinator, store, failures, prompts, sessions: () => sessions }
+  }
+
+  test("the boot resume after an OOM shutdown tells the agent and notes it", async () => {
+    const { coordinator, store, prompts } = claudeResumeHarness()
+    const kill: OomKill = { at: Date.UTC(2026, 11, 19, 14, 0, 0), process: "Kanna's service", cause: "shutdown" }
+
+    expect(await coordinator.resumeInterruptedTurn("chat-1", kill)).toBe(true)
+
+    expect(prompts).toEqual([outOfMemoryResumeMessage(kill)])
+    expect(prompts[0]).toContain("stopped Kanna's service")
+    expect(store.chat.lastOomAt).toBe(kill.at)
+    expect(errorResults(store.messages)[0]).toContain("Kanna's service was stopped by the out-of-memory killer and restarted")
+  })
+
+  test("the boot resume for the kill the turn was already resumed from goes ahead", async () => {
+    const { coordinator, store, prompts } = claudeResumeHarness()
+    const kill: OomKill = { at: Date.UTC(2026, 11, 19, 14, 0, 0), process: "Kanna's service", cause: "shutdown" }
+    // The turn failed and was resumed in-process, then systemd stopped Kanna for the same kill.
+    store.chat.lastOomAt = kill.at
+
+    expect(await coordinator.resumeInterruptedTurn("chat-1", kill)).toBe(true)
+    expect(prompts).toHaveLength(1)
+  })
+
+  test("the boot resume after a second OOM shutdown fails the turn instead", async () => {
+    const { coordinator, store, failures, sessions } = claudeResumeHarness()
+    const kill: OomKill = { at: Date.UTC(2026, 11, 19, 14, 10, 0), process: "Kanna's service", cause: "shutdown" }
+    store.chat.lastOomAt = Date.UTC(2026, 11, 19, 14, 0, 0)
+
+    expect(await coordinator.resumeInterruptedTurn("chat-1", kill)).toBe(false)
+
+    expect(sessions()).toBe(0)
+    expect(failures[0]).toContain("ran out of memory twice within 30 minutes")
+    expect(errorResults(store.messages)).toEqual(failures)
+  })
+})
+
 function createFakeChat(id: string, projectId: string, title = "New Chat") {
   return {
     id,
@@ -3093,6 +3372,8 @@ function createFakeChat(id: string, projectId: string, title = "New Chat") {
     pendingForkSessionToken: null as string | null,
     pendingForkAt: null as string | null,
     resumePending: undefined as boolean | undefined,
+    resumeOom: undefined as OomKill | undefined,
+    lastOomAt: undefined as number | undefined,
     lastModel: undefined as string | undefined,
     deletedAt: undefined as number | undefined,
   }
@@ -3153,13 +3434,18 @@ function createFakeStore(options?: {
       throw new Error("Did not expect turn failure")
     },
     async recordTurnCancelled() {},
-    async setTurnResumePending(chatId: string, pending: boolean) {
+    async setTurnResumePending(chatId: string, pending: boolean, oom?: OomKill) {
       const target = requireChat(chatId)
       if (pending) {
         target.resumePending = true
       } else {
         delete target.resumePending
       }
+      if (pending && oom) target.resumeOom = oom
+      else delete target.resumeOom
+    },
+    async recordTurnOom(chatId: string, at: number) {
+      requireChat(chatId).lastOomAt = at
     },
     async setSessionToken(chatId: string, sessionToken: string | null) {
       requireChat(chatId).sessionToken = sessionToken

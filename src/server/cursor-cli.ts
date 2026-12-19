@@ -11,6 +11,7 @@ import { AsyncQueue } from "./async-queue"
 import type { KannaToolHost } from "./kanna-tools"
 import { createCursorKannaTools } from "./cursor-kanna-tools"
 import { timestamped } from "./transcript"
+import { describeProcessExit } from "./out-of-memory"
 
 /**
  * Adapter for the Cursor CLI (`cursor-agent` binary).
@@ -39,7 +40,7 @@ export interface CursorChildProcess {
   readonly stdout: Readable | null
   readonly stderr: Readable | null
   kill(signal?: NodeJS.Signals): boolean
-  once(event: "close", listener: (code: number | null) => void): unknown
+  once(event: "close", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): unknown
   once(event: "error", listener: (err: Error) => void): unknown
 }
 
@@ -405,12 +406,13 @@ export class CursorCliManager {
     let finished = false
     let stderr = ""
 
-    const finalize = (code: number | null) => {
+    const finalize = (code: number | null, signal: NodeJS.Signals | null = null) => {
       if (finished) return
       finished = true
       customTools?.close()
       if (!sawResult) {
-        const detail = clarifyCursorAuthError(stderr.trim()) || `cursor-agent exited with code ${code ?? "unknown"}`
+        // A signal leads, so an out-of-memory kill reads as one (`isKilledBySigkill`).
+        const detail = describeProcessExit("cursor-agent", code, signal, clarifyCursorAuthError(stderr.trim()))
         queue.push({
           type: "transcript",
           entry: timestamped({
@@ -447,7 +449,7 @@ export class CursorCliManager {
       stderr += `\n${err.message}`
       finalize(null)
     })
-    child.once("close", (code) => finalize(code))
+    child.once("close", (code, signal) => finalize(code, signal ?? null))
 
     // Send the prompt over stdin and close it so the agent starts.
     if (child.stdin) {

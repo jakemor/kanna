@@ -20,6 +20,7 @@ import type { KannaToolHost } from "./kanna-tools"
 import { createKannaMcpServer } from "./kanna-mcp"
 import { asNumber, asRecord } from "../shared/json"
 import { timestamped } from "./transcript"
+import { describeProcessExit } from "./out-of-memory"
 import {
   type AccountRateLimitsUpdatedNotification,
   type CollabAgentToolCallItem,
@@ -86,9 +87,9 @@ interface CodexAppServerProcess {
   pid?: number
   killed?: boolean
   kill(signal?: NodeJS.Signals | number): void
-  on(event: "close", listener: (code: number | null) => void): this
+  on(event: "close", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): this
   on(event: "error", listener: (error: Error) => void): this
-  once(event: "close", listener: (code: number | null) => void): this
+  once(event: "close", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): this
   once(event: "error", listener: (error: Error) => void): this
 }
 
@@ -1418,11 +1419,14 @@ export class CodexAppServerManager {
       this.failContext(context, error.message)
     })
 
-    context.child.on("close", (code) => {
+    context.child.on("close", (code, signal) => {
       if (context.closed) return
       queueMicrotask(() => {
         if (context.closed) return
-        const message = context.stderrLines.at(-1) || `Codex app-server exited with code ${code ?? 1}`
+        // A signal leads, so an out-of-memory kill reads as one (`isKilledBySigkill`).
+        const message = signal
+          ? describeProcessExit("Codex app-server", code, signal ?? null, context.stderrLines.at(-1))
+          : context.stderrLines.at(-1) || `Codex app-server exited with code ${code ?? 1}`
         this.failContext(context, message)
       })
     })

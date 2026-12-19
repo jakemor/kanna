@@ -1,4 +1,5 @@
 import type { ChatRecord, StoreState } from "./events"
+import type { OomKill } from "./out-of-memory"
 
 /**
  * Boot-time counterpart to `AgentCoordinator.interruptForShutdown`: pick back
@@ -16,7 +17,7 @@ export interface ResumeInterruptedTurnsDeps {
     setTurnResumePending: (chatId: string, pending: boolean) => Promise<void>
   }
   agent: {
-    resumeInterruptedTurn: (chatId: string) => Promise<boolean>
+    resumeInterruptedTurn: (chatId: string, oom?: OomKill) => Promise<boolean>
   }
   onError?: (chatId: string, error: unknown) => void
 }
@@ -45,6 +46,9 @@ export async function resumeInterruptedTurns(deps: ResumeInterruptedTurnsDeps): 
 
   const resumed: string[] = []
   for (const chat of pending) {
+    // Read before the clear below takes it with it: the shutdown came from
+    // the machine running out of memory, and the resume has to say so.
+    const oom = chat.resumeOom
     // Cleared *before* the attempt: a chat that can't be resumed (no session
     // to resume into, harness fails to start) must not be retried on every
     // boot from here to eternity. One shutdown earns one resume attempt.
@@ -56,7 +60,7 @@ export async function resumeInterruptedTurns(deps: ResumeInterruptedTurnsDeps): 
     }
 
     try {
-      if (await deps.agent.resumeInterruptedTurn(chat.id)) {
+      if (await deps.agent.resumeInterruptedTurn(chat.id, oom)) {
         resumed.push(chat.id)
       }
     } catch (error) {

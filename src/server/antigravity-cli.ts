@@ -11,6 +11,7 @@ import { AsyncQueue } from "./async-queue"
 import type { KannaToolHost } from "./kanna-tools"
 import { createKannaMcpServer } from "./kanna-mcp"
 import { timestamped } from "./transcript"
+import { describeProcessExit } from "./out-of-memory"
 
 /**
  * Adapter for Google's Antigravity CLI (`agy` binary).
@@ -53,7 +54,7 @@ export interface AntigravityChildProcess {
   readonly stdout: Readable | null
   readonly stderr: Readable | null
   kill(signal?: NodeJS.Signals): boolean
-  once(event: "close", listener: (code: number | null) => void): unknown
+  once(event: "close", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): unknown
   once(event: "error", listener: (err: Error) => void): unknown
 }
 
@@ -769,8 +770,9 @@ export class AntigravityCliManager {
     child.once("error", (err) => {
       connection.close(err)
     })
-    child.once("close", (code) => {
-      connection.close(new Error(stderr.trim() || `agy exited with code ${code ?? "unknown"}`))
+    child.once("close", (code, signal) => {
+      // A signal leads, so an out-of-memory kill reads as one (`isKilledBySigkill`).
+      connection.close(new Error(describeProcessExit("agy", code, signal ?? null, stderr)))
     })
 
     const run = async () => {

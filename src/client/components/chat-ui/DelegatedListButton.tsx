@@ -2,7 +2,7 @@ import { delegatedAttentionCount } from "../../lib/delegators"
 import { cn } from "../../lib/utils"
 import { useRightSidebarStore } from "../../stores/rightSidebarStore"
 import { useSidebarStore } from "../../stores/sidebarStore"
-import { openViewer, useViewerStore } from "../../stores/viewerStore"
+import { getChatViewer, openViewer, useViewerStore } from "../../stores/viewerStore"
 import { Button } from "../ui/button"
 import { DelegatorIcon } from "./delegator-icon"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
@@ -19,6 +19,18 @@ export function isDelegatedPaneOpen(chatId: string): boolean {
 export function toggleDelegatedPane(chatId: string) {
   if (isDelegatedPaneOpen(chatId)) useViewerStore.getState().shut()
   else openViewer({ kind: "delegated", chatId })
+}
+
+/**
+ * Shows the list of the chats under `chatId`, and leaves it be if it is what
+ * the pane already shows. For the transcript's "Waiting on 2 chats", which
+ * asks to see the list and says nothing about hiding it. Any chat with chats
+ * under it, a delegator or not.
+ */
+export function openDelegatedPane(chatId: string) {
+  const item = getChatViewer()?.item
+  if (item?.kind === "delegated" && item.chatId === chatId) return
+  openViewer({ kind: "delegated", chatId })
 }
 
 /**

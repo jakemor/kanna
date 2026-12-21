@@ -13,6 +13,27 @@ describe("ProcessingMessage", () => {
     expect(html).not.toContain("<svg")
   })
 
+  test("a line that counts chats is a button for the list of them", () => {
+    const line = (waitingOn: { chats: number; agents: number }, onOpenChats?: () => void) => (
+      renderToStaticMarkup(<ProcessingMessage status="waiting_on_subagent" waitingOn={waitingOn} onOpenChats={onOpenChats} />)
+    )
+    const html = line({ chats: 1, agents: 0 }, () => {})
+    expect(html).toContain('<button type="button"')
+    expect(html).toContain('aria-label="Waiting on 1 chat. Show delegated chats"')
+    expect(html).toContain("focus-visible:ring-2")
+    expect(html).toContain("kanna-shiny-track")
+    expect(line({ chats: 2, agents: 1 }, () => {})).toContain("<button")
+    // Nowhere to go: no list on this page.
+    expect(line({ chats: 1, agents: 0 })).not.toContain("<button")
+  })
+
+  test("a line with no chat to count stays words: the provider's own agents have no list", () => {
+    const agents = renderToStaticMarkup(<ProcessingMessage status="waiting_on_subagent" waitingOn={{ chats: 0, agents: 2 }} onOpenChats={() => {}} />)
+    expect(agents).toContain("Waiting on 2 agents")
+    expect(agents).not.toContain("<button")
+    expect(renderToStaticMarkup(<ProcessingMessage status="waiting_on_subagent" onOpenChats={() => {}} />)).not.toContain("<button")
+  })
+
   test("says what it can when the count has not come", () => {
     expect(renderToStaticMarkup(<ProcessingMessage status="waiting_on_subagent" />)).toContain("Waiting on chats")
   })

@@ -8,6 +8,7 @@ import {
   useMessageScroller,
 } from "../../components/ui/message-scroller"
 import { ArrowDown, Flower, Upload } from "lucide-react"
+import { openDelegatedPane } from "../../components/chat-ui/DelegatedListButton"
 import { DrainingIndicator } from "../../components/messages/DrainingIndicator"
 import { QueuedUserMessage } from "../../components/messages/QueuedUserMessage"
 import { QueuePausedNotice } from "../../components/messages/QueuePausedNotice"
@@ -15,7 +16,7 @@ import { messageNamingParent, ParentChatLink } from "../../components/messages/P
 import type { ForkBoundary } from "../../lib/fork-boundary"
 import { ReplyQuoteProjectContext } from "../../components/messages/ChatToolMessage"
 import { TRANSCRIPT_ROW_CLASS } from "../../components/messages/transcript-row"
-import { useParentChatId, useProjectIdForChat } from "../../stores/sidebarStore"
+import { useChatHasSubchats, useParentChatId, useProjectIdForChat } from "../../stores/sidebarStore"
 import { OpenLocalLinkProvider, type OpenLocalLinkTarget } from "../../components/messages/shared"
 import { ProcessingMessage } from "../../components/messages/ProcessingMessage"
 import { ContextMenu, ContextMenuTrigger } from "../../components/ui/context-menu"
@@ -1373,6 +1374,11 @@ const TranscriptScrollerBody = memo(function TranscriptScrollerBody({
     </div>
   )
 
+  // The chats the waiting line counts, as the list the navbar's button opens
+  // on a delegator. An ordinary chat can wait on chats too, and has no button.
+  const hasSubchats = useChatHasSubchats(activeChatId)
+  const onOpenChats = activeChatId && hasSubchats ? () => openDelegatedPane(activeChatId) : undefined
+
   // Same box geometry as a transcript row (816px wide, 8px of horizontal
   // padding around an 800px text column) rather than a bare 800px column.
   // The two only look alike above 816px; below it the row still insets its
@@ -1384,7 +1390,7 @@ const TranscriptScrollerBody = memo(function TranscriptScrollerBody({
           it is not processing. It is not finished either, and this line is
           what says so here. A draining stream says it with its own, below. */}
       {isProcessing || (runtimeStatus === "waiting_on_subagent" && !isDraining)
-        ? <ProcessingMessage status={runtimeStatus ?? undefined} waitingOn={waitingOn} workingSince={workingSince} />
+        ? <ProcessingMessage status={runtimeStatus ?? undefined} waitingOn={waitingOn} onOpenChats={onOpenChats} workingSince={workingSince} />
         : null}
       {queuePaused && queuedMessages.length > 0 ? (
         <QueuePausedNotice onResume={() => onSteerQueuedMessage(queuedMessages[0]!.id)} />

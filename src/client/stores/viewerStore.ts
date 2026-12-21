@@ -56,7 +56,8 @@ export type ViewerItem =
    * delegator's page this is the pane's floor (see `lib/viewer-levels`):
    * under whatever else is opened there, and the last thing in the pane
    * before it is shut. The navbar's button opens it, in the pane or, on a
-   * phone, over the transcript.
+   * phone, over the transcript. The transcript's "Waiting on 2 chats" opens
+   * it too, for any chat with chats under it: an ordinary chat's has no floor.
    */
   | { kind: "delegated"; chatId: string }
 
@@ -221,7 +222,8 @@ export const useViewerStore = create<ViewerState>()((set, get) => ({
     if (floor) return
     // A list left in the pane with no floor under it: the window went to a
     // phone's width, where the list is opened on request, or the page loaded
-    // there. It was only ever there as the floor.
+    // there. Or an ordinary chat's, opened from its waiting line. Either way
+    // it is not brought back unasked.
     if (current?.item.kind === "delegated" && !current.returnTo) useRightSidebarStore.getState().setChatViewer(chatKey, null)
   },
   setChat: (chatId) => {
@@ -258,8 +260,10 @@ export const useViewerStore = create<ViewerState>()((set, get) => ({
     const expanded = current ? current.expandedBefore ?? current.expanded : false
     // Something else opened over a chat preview keeps the way back to it,
     // through any number of files and images after it. Another chat doesn't:
-    // that is the previewer moving on.
-    const returnTo = isChatTrailItem(item) || !current
+    // that is the previewer moving on. The previewed chat's own list does:
+    // it was opened from that chat, by its "Waiting on 2 chats".
+    const isPreviewedChatsList = item.kind === "delegated" && current?.item.kind === "chat" && current.item.chatId === item.chatId
+    const returnTo = (isChatTrailItem(item) && !isPreviewedChatsList) || !current
       ? undefined
       : isChatTrailItem(current.item)
         ? { item: current.item }

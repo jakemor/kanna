@@ -122,6 +122,22 @@ export function parentChatIdOf(data: SidebarData, chatId: string | null): string
 }
 
 /**
+ * Whether the sidebar has any chat under this one: whether a list of them
+ * would hold anything. False for a chat that runs on another machine and is
+ * only viewed here, whose sub-chats are in that machine's sidebar.
+ */
+export function useChatHasSubchats(chatId: string | null): boolean {
+  return useSidebarStore((state) => hasSubchats(state.data, chatId))
+}
+
+/** `useChatHasSubchats` on a snapshot. Archived ones count: the list files them too. */
+export function hasSubchats(data: SidebarData, chatId: string | null): boolean {
+  if (!chatId) return false
+  const isUnder = (chat: SidebarChatRow) => chat.parentChatId === chatId
+  return data.projectGroups.some((group) => group.chats.some(isUnder) || (group.archivedChats?.some(isUnder) ?? false))
+}
+
+/**
  * Whether the chat is a delegator, as the sidebar has it now. Known from app
  * start, before the chat's own snapshot, which is what lets a delegator's
  * page open with its list already in the pane. A boolean, so a subscriber

@@ -366,6 +366,7 @@ function ChatPreviewSession({ chatId, title, projectId: sidebarProjectId, projec
             latestToolIds={session.latestToolIds}
             isProcessing={session.isProcessing}
             runtimeStatus={session.runtimeStatus}
+            waitingOn={session.runtime?.waitingOn}
             queuePaused={Boolean(session.runtime?.queuePaused)}
             isDraining={session.isDraining}
             commandError={session.commandError}

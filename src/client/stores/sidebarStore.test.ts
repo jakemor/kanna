@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import type { SidebarChatRow, SidebarData, SidebarProjectGroup } from "../../shared/types"
-import { getSidebarProjectGroups, findSidebarChat, parentChatIdOf, useSidebarStore } from "./sidebarStore"
+import { getSidebarProjectGroups, findSidebarChat, hasSubchats, parentChatIdOf, useSidebarStore } from "./sidebarStore"
 
 function row(chatId: string, overrides: Partial<SidebarChatRow> = {}): SidebarChatRow {
   return {
@@ -125,5 +125,24 @@ describe("sidebarStore", () => {
     expect(parentChatIdOf(snapshot, "parent")).toBeNull()
     expect(parentChatIdOf(snapshot, "missing")).toBeNull()
     expect(parentChatIdOf(snapshot, null)).toBeNull()
+  })
+})
+
+describe("hasSubchats", () => {
+  const data: SidebarData = {
+    projectGroups: [
+      group("one", [row("parent"), row("lone")]),
+      // In another project, as a sub-chat can be.
+      group("two", [row("child", { parentChatId: "parent" })]),
+      { ...group("three", [row("tidy")]), archivedChats: [row("done", { parentChatId: "tidy" })] },
+    ],
+  }
+
+  test("is whether a list of the chats under it would hold any", () => {
+    expect(hasSubchats(data, "parent")).toBe(true)
+    expect(hasSubchats(data, "tidy")).toBe(true)
+    expect(hasSubchats(data, "lone")).toBe(false)
+    expect(hasSubchats(data, "peer.mac.parent")).toBe(false)
+    expect(hasSubchats(data, null)).toBe(false)
   })
 })

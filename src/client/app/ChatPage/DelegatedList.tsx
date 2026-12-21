@@ -17,7 +17,8 @@ const AGE_TICK_MS = 60_000
 
 /**
  * The chats under a delegator, as a list to pick from. The navbar's button
- * opens it, in the viewer's pane or, on a phone, over the transcript, and it
+ * opens it, and so does the transcript's "Waiting on 2 chats", which an
+ * ordinary chat with sub-chats has too. It opens in the viewer's pane or, on a phone, over the transcript, and it
  * is in the pane the first time a delegator's page is opened. It closes like
  * anything else there. While the pane is open it is what everything opened
  * on a delegator's page sits over (see `lib/viewer-levels`).
@@ -51,14 +52,14 @@ export const DelegatedList = memo(function DelegatedList({ item, onClose }: {
     return () => window.clearInterval(timer)
   }, [])
 
-  // A list for a chat that is not a delegator (it was made an ordinary chat
-  // again, or deleted) has nothing to be a list of. The floor is taken away
+  // A list for a chat that is not a delegator and has no chats under it (it
+  // was made an ordinary chat again, or deleted) has nothing to be a list of. The floor is taken away
   // by the page; this is for the phone's overlay and for a stored one.
   const sidebarReady = useSidebarStore((store) => store.ready)
-  const stillDelegator = Boolean(delegator?.row.delegator)
+  const hasList = Boolean(delegator?.row.delegator) || (Boolean(delegator) && threads.length > 0)
   useEffect(() => {
-    if (sidebarReady && !stillDelegator && useViewerStore.getState().floor === null) useViewerStore.getState().closeAll()
-  }, [sidebarReady, stillDelegator])
+    if (sidebarReady && !hasList && useViewerStore.getState().floor === null) useViewerStore.getState().closeAll()
+  }, [hasList, sidebarReady])
 
   // Every way a row opens its chat is a click inside the pane: the chat
   // takes the list's place and remembers the list as what it came from.

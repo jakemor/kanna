@@ -14,7 +14,8 @@
  * its name and path.
  */
 
-import { realpath, stat } from "node:fs/promises"
+import { createReadStream } from "node:fs"
+import { realpath, rename, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { fileTypeFromBuffer } from "file-type"
@@ -24,6 +25,7 @@ import { unified } from "unified"
 import { visit } from "unist-util-visit"
 import { localPathFromHref, replyFileType, type ReplyFile } from "../shared/reply-files"
 import { attachmentKind, storeLocalAttachment } from "./kanna-display-tools"
+import { buildTranscriptMediaUrl } from "./transcript-media"
 
 const MAX_FILES = 24
 /** For one reply together. The copy is made while the chat's writes wait on it. */
@@ -53,6 +55,8 @@ export interface ReplyFileContext {
   dataDir: string
   /** The folder the agent runs in, which a relative path is from. */
   projectRoot: string
+  /** Where a picture may come from besides the project. The temp folders and Codex's images by default. */
+  mediaRoots?: string[]
 }
 
 export async function copyReplyFiles(text: string, context: ReplyFileContext): Promise<ReplyFile[]> {
@@ -65,9 +69,9 @@ export async function copyReplyFiles(text: string, context: ReplyFileContext): P
       const source = await allowedSource(written, context)
       const size = source ? (await stat(source)).size : 0
       if (!source || size > bytesLeft) continue
-      const { attachment } = await storeLocalAttachment(source, context)
+      const stored = await storeLocalAttachment(source, context)
       bytesLeft -= size
-      files.push({ ...attachment, path: written })
+      files.push({ ...stored.attachment, url: await nameByContent(stored.destination, context.chatId), path: written })
     } catch {
       // Gone, unreadable, or not a file: the reply is stored without it.
     }
@@ -75,8 +79,22 @@ export async function copyReplyFiles(text: string, context: ReplyFileContext): P
   return files
 }
 
+/**
+ * Renames a copy after what is in it, and gives its address. Agents link to
+ * the same file in reply after reply, and by more than one path. Everything
+ * that lists a chat's files tells them apart by address, so the same file has
+ * to have the same one. A file edited since is another file, and keeps its own.
+ */
+async function nameByContent(copy: string, chatId: string): Promise<string> {
+  const hash = new Bun.CryptoHasher("sha256")
+  for await (const chunk of createReadStream(copy)) hash.update(chunk)
+  const name = path.basename(copy).replace(/^attachment-[0-9a-f-]{36}/, `reply-${hash.digest("hex").slice(0, 32)}`)
+  await rename(copy, path.join(path.dirname(copy), name))
+  return buildTranscriptMediaUrl(chatId, name)
+}
+
 /** The real file `written` names, or null when it is not one to hand over. */
-async function allowedSource(written: string, { projectRoot, dataDir }: ReplyFileContext): Promise<string | null> {
+async function allowedSource(written: string, { projectRoot, dataDir, mediaRoots = defaultMediaRoots() }: ReplyFileContext): Promise<string | null> {
   const real = await realpath(path.resolve(projectRoot, written))
   // Judged as what it is, not as what the link to it is called.
   const type = replyFileType(real)
@@ -89,14 +107,16 @@ async function allowedSource(written: string, { projectRoot, dataDir }: ReplyFil
   for (const own of [dataDir, path.join(homedir(), ".kanna"), path.join(homedir(), ".kanna-dev")]) {
     if (await inside(own, real) !== null) return null
   }
-  const roots = [projectRoot]
-  // Screenshots go to the temp folder, and Codex's image tool saves to its own.
-  if (type === "media") roots.push(tmpdir(), "/tmp", path.join(process.env.CODEX_HOME ?? path.join(homedir(), ".codex"), "generated_images"))
-  for (const root of roots) {
+  for (const root of type === "media" ? [projectRoot, ...mediaRoots] : [projectRoot]) {
     const segments = await inside(root, real)
     if (segments?.every((segment, index) => !segment.startsWith(".") || (index < segments.length - 1 && OUTPUT_DIRS.has(segment)))) return real
   }
   return null
+}
+
+/** Screenshots go to the temp folder, and Codex's image tool saves to its own. */
+function defaultMediaRoots() {
+  return [tmpdir(), "/tmp", path.join(process.env.CODEX_HOME ?? path.join(homedir(), ".codex"), "generated_images")]
 }
 
 /** The path from `root` to the real path `real`, in segments, or null when it is not under it. */

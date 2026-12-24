@@ -26,7 +26,9 @@ export interface WidgetAttachment extends DisplayAttachment {
  * Every file the agent sent with send_attachments or generate_images, newest
  * first. Results travel inline with the transcript (display is an inline tool
  * kind), so nothing has to be fetched. A result that failed, or that an older
- * client cache holds trimmed, contributes nothing.
+ * client cache holds trimmed, contributes nothing. A file several replies
+ * link to has one address (`reply-files.ts`), and is listed once, where it was
+ * last shown.
  */
 export function deriveSentAttachments(entries: readonly TranscriptEntry[]): WidgetAttachment[] {
   const attachmentToolIds = new Set<string>()
@@ -47,7 +49,8 @@ export function deriveSentAttachments(entries: readonly TranscriptEntry[]): Widg
       attachments.push({ ...attachment, key: `${entry._id}:${index}` })
     })
   }
-  return attachments.reverse()
+  const seen = new Set<string>()
+  return attachments.reverse().filter(({ url }) => !seen.has(url) && seen.add(url))
 }
 
 /**

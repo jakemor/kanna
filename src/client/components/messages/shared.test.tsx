@@ -154,7 +154,15 @@ describe("local files in a reply", () => {
     const html = render("![Preview](./out/gone.png) [Archive](out.zip)")
     expect(html).not.toContain("<img")
     expect(html).not.toContain("<a ")
-    for (const text of ["Preview", "./out/gone.png", "Archive", "out.zip"]) expect(html).toContain(text)
+    const text = html.replace(/<[^>]+>/g, "")
+    for (const part of ["Preview ./out/gone.png", "Archive out.zip"]) expect(text).toContain(part)
+  })
+
+  test("a missing file's path wraps between its segments", () => {
+    const segments = (path: string) => [...render(`![x](${path})`).matchAll(/<span class="inline-block[^"]*">([^<]*)</g)].map((match) => match[1])
+    expect(segments("./.kanna/out/forecast-night.png")).toEqual(["./", ".kanna/", "out/", "forecast-night.png"])
+    expect(segments("/tmp/a.png")).toEqual(["/tmp/", "a.png"])
+    expect(segments("a.png")).toEqual(["a.png"])
   })
 
   test("web images, and links to source files, are what they were", () => {

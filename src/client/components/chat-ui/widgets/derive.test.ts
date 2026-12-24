@@ -56,6 +56,13 @@ describe("deriveSentAttachments", () => {
     expect(deriveSentAttachments([reply]).map((attachment) => attachment.name)).toEqual(["one.png"])
   })
 
+  test("lists a file that several replies link to once, where it was last shown", () => {
+    const reply = (id: string, ...names: string[]) =>
+      ({ _id: id, createdAt: 1, kind: "assistant_text", text: "", files: names.map((name) => ({ ...file(name), path: name })) }) as TranscriptEntry
+    const listed = deriveSentAttachments([reply("r1", "data.csv", "card.png"), reply("r2", "data.csv")])
+    expect(listed.map(({ name, key }) => [name, key])).toEqual([["data.csv", "r2:0"], ["card.png", "r1:1"]])
+  })
+
   test("skips failed calls, other tools, and results with no usable attachments", () => {
     const entries = [
       toolCall("send_attachments", "s1", {}),

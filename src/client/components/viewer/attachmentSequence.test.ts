@@ -61,6 +61,13 @@ describe("chatAttachmentSequence", () => {
     ]
     expect(names(chatAttachmentSequence(entries))).toEqual(["one.png", "two.png"])
   })
+
+  test("a file two replies link to is one step", () => {
+    const reply = (...files: ReturnType<typeof sent>[]) =>
+      ({ _id: `e${nextId++}`, createdAt: 0, kind: "assistant_text", text: "", files: files.map((file) => ({ ...file, path: file.name })) }) as TranscriptEntry
+    const entries = [reply(sent("card.png", "image/png", "image"), sent("data.csv", "text/csv")), reply(sent("data.csv", "text/csv"))]
+    expect(names(chatAttachmentSequence(entries))).toEqual(["card.png", "data.csv"])
+  })
 })
 
 describe("stepping", () => {

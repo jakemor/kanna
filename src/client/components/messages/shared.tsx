@@ -68,7 +68,13 @@ function useReplyFile(href: string | undefined) {
 function MissingFile({ path, children }: { path: string; children: ReactNode }) {
   return (
     <span className="text-muted-foreground">
-      {children}{children && " "}<span className="break-all font-mono text-xs">{path}</span>
+      {children}{children && " "}
+      <span className="font-mono text-xs">
+        {/* Each segment is a box, so a line breaks between them first, and inside one only when it is wider than the line. */}
+        {(path.match(/[/\\]*[^/\\]+[/\\]*/g) ?? [path]).map((segment, index) => (
+          <span key={index} className="inline-block max-w-full wrap-anywhere">{segment}</span>
+        ))}
+      </span>
     </span>
   )
 }

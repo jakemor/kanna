@@ -8,8 +8,6 @@ import { copyReplyFiles, localPathsInMarkdown } from "./reply-files"
 import { getTranscriptMediaDir } from "./transcript-media"
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64")
-/** A real picture that is in neither the project nor the temp folder. */
-const OUTSIDE = join(import.meta.dir, "../../public/favicon.png")
 
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))) })
@@ -68,19 +66,43 @@ describe("copyReplyFiles", () => {
       "outside/report.pdf": "%PDF-1.4",
       "data/media/c2/other-chat.png": PNG,
     })
-    expect(await Bun.file(OUTSIDE).exists()).toBe(true)
-    await symlink(OUTSIDE, join(context.projectRoot, "linked.png"))
     await symlink(join(context.projectRoot, ".env"), join(context.projectRoot, "env.csv"))
     await symlink(join(context.root, "outside"), join(context.projectRoot, "linked-dir"))
     Bun.spawnSync(["mkfifo", join(context.projectRoot, "pipe.png")])
     const refused = [
       "pipe.png",
       ".env", ".env.png", "app.ts", "server.pem", "aws-credentials.csv", "accessKeys.csv", ".git/shot.png", ".ssh/keys.zip",
-      "not-a-picture.png", "folder.png", "missing.png", "linked.png", "env.csv", "linked-dir/report.pdf",
-      "../outside/report.pdf", join(context.root, "outside/report.pdf"), OUTSIDE, "../data/media/c2/other-chat.png", "/etc/passwd",
+      "not-a-picture.png", "folder.png", "missing.png", "env.csv", "linked-dir/report.pdf",
+      "../outside/report.pdf", join(context.root, "outside/report.pdf"), "../data/media/c2/other-chat.png", "/etc/passwd",
     ]
     expect(await copyReplyFiles(refused.map((path) => `![x](${path})`).join("\n"), context)).toEqual([])
     expect(await readdir(getTranscriptMediaDir(context.dataDir, "c1")).catch(() => [])).toEqual([])
+  })
+
+  test("a picture is taken from the project and the folders pictures go to, and nowhere else", async () => {
+    // Named here, because the real ones include the temp folder this test, and sometimes the repo, is in.
+    const context = await workspace({ "outside/shot.png": PNG, "shots/shot.png": PNG })
+    const outside = join(context.root, "outside/shot.png")
+    const allowed = join(context.root, "shots/shot.png")
+    await symlink(outside, join(context.projectRoot, "linked.png"))
+    const text = `![a](${outside}) ![b](../outside/shot.png) ![c](linked.png) ![d](${allowed})`
+    const files = await copyReplyFiles(text, { ...context, mediaRoots: [join(context.root, "shots")] })
+    expect(files.map((file) => file.path)).toEqual([allowed])
+  })
+
+  test("the same file has one address, in one reply or two, and an edited one has another", async () => {
+    const context = await workspace({ "project/data/forecast.csv": "a,b", "project/data/other.csv": "c,d" })
+    const urls = async (text: string) => (await copyReplyFiles(text, context)).map((file) => file.url)
+    const [first, respelled, other] = await urls("[A](./data/forecast.csv) [B](data/forecast.csv) [C](data/other.csv)")
+    expect(respelled).toBe(first!)
+    expect(other).not.toBe(first!)
+    expect(await urls("Still in [forecast.csv](./data/forecast.csv).")).toEqual([first!])
+    expect(await readdir(getTranscriptMediaDir(context.dataDir, "c1"))).toHaveLength(2)
+
+    await writeFile(join(context.projectRoot, "data/forecast.csv"), "a,b,c")
+    const [edited] = await urls("[A](./data/forecast.csv)")
+    expect(edited).not.toBe(first!)
+    expect(await Bun.file(join(getTranscriptMediaDir(context.dataDir, "c1"), first!.split("/").pop()!)).text()).toBe("a,b")
   })
 })
 

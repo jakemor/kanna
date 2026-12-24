@@ -268,6 +268,14 @@ describe("holding and saving", () => {
     await expect(secrets.stage({ label: "x_y", stagedId: "../../etc", value: "v" })).rejects.toThrow("Unknown")
   })
 
+  test("a value in the name is refused, unless it is too short to be there but by chance", async () => {
+    const { secrets } = service()
+    await expect(secrets.stage({ label: "pin_4821", value: "4821" })).rejects.toThrow("The value is in the name")
+    const chip = stagedAttachment(await secrets.stage({ label: "a pin", value: "4821" }))
+    await expect(secrets.stage({ label: "pin_4821", stagedId: chip.id })).rejects.toThrow("The value is in the name")
+    expect(stagedAttachment(await secrets.stage({ label: "KEY_1", value: "1" })).displayName).toBe("KEY_1")
+  })
+
   test("only a secret that was described can be renamed, and never over another", async () => {
     const { secrets } = service()
     await secrets.set(project, "NAMED_KEY", "one")

@@ -74,6 +74,11 @@ function stagedStoreKey(id: string) {
 }
 
 /** The chip, rebuilt from the index each time: nothing a client put on it is kept. */
+/** Under four characters it is more likely chance (`1` in KEY_1) than a value pasted in the wrong field. */
+function labelHolds(label: string, value: string) {
+  return value.length >= 4 && label.includes(value)
+}
+
 function secretAttachment(id: string, secret: NonNullable<ChatAttachment["secret"]>): ChatAttachment {
   return {
     id,
@@ -233,7 +238,7 @@ export class SecretsService {
     const value = args.value?.trim() ?? ""
     if (value.length > SECRET_VALUE_MAX_LENGTH) throw new Error("The value is too long")
     // The label goes in the transcript and to the model.
-    if (value && args.label.includes(value)) throw new Error("The value is in the name. Put it only in Value")
+    if (labelHolds(args.label, value)) throw new Error("The value is in the name. Put it only in Value")
     if (args.stagedId !== undefined && !STAGED_ID.test(args.stagedId)) throw new Error("Unknown attached secret")
     const id = args.stagedId ?? randomUUID()
     const held = (await this.readIndex()).staged?.[id]
@@ -241,7 +246,7 @@ export class SecretsService {
       if (!args.stagedId) throw new Error("Enter its value")
       if (!held || held.saved) throw new Error("This secret is no longer held. Enter its value again")
       const current = await (await this.store()).get(STAGED_NAMESPACE, stagedStoreKey(id))
-      if (current && args.label.includes(current)) throw new Error("The value is in the name. Put it only in Value")
+      if (current && labelHolds(args.label, current)) throw new Error("The value is in the name. Put it only in Value")
     }
     if (label.kind === "name" && !args.replace && args.projectId && await this.has(args.projectId, label.key)) {
       return { status: "taken", key: label.key }

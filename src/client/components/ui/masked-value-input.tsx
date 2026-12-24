@@ -10,6 +10,7 @@ export function MaskedValueInput({
   label,
   value,
   disabled,
+  readOnly = false,
   placeholder,
   inputRef,
   onChange,
@@ -19,6 +20,8 @@ export function MaskedValueInput({
   label: string
   value: string
   disabled: boolean
+  /** Holds the value as it is without giving up focus, as `disabled` would. */
+  readOnly?: boolean
   placeholder: string
   inputRef?: Ref<HTMLInputElement>
   onChange: (value: string) => void
@@ -36,9 +39,10 @@ export function MaskedValueInput({
         id={id}
         type={revealed || lines > 1 ? "text" : "password"}
         value={lines > 1 ? `${lines} lines pasted` : value}
-        readOnly={lines > 1}
+        readOnly={readOnly || lines > 1}
         onChange={(event) => onChange(event.target.value)}
         onPaste={(event) => {
+          if (readOnly) return
           const text = event.clipboardData.getData("text/plain").trim()
           if (!text.includes("\n")) return
           event.preventDefault()
@@ -61,7 +65,7 @@ export function MaskedValueInput({
         )}
       />
       {lines > 1 ? (
-        <button type="button" onClick={() => onChange("")} aria-label={`Clear ${label}`} className={BUTTON_CLASS}>
+        <button type="button" onClick={() => onChange("")} disabled={readOnly} aria-label={`Clear ${label}`} className={BUTTON_CLASS}>
           <X className="size-4" aria-hidden />
         </button>
       ) : (

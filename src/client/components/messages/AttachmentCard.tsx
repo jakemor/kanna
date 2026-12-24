@@ -27,6 +27,10 @@ type BaseAttachmentCardProps = {
   className?: string
 }
 
+const NAME_CLASS = "truncate text-[13px] font-medium text-foreground"
+/** Ends a card's name before its remove button, which sits over that corner. */
+const CLEAR_OF_REMOVE_CLASS = "mr-6"
+
 type AttachmentImageCardProps = BaseAttachmentCardProps & {
   size?: "transcript" | "composer"
 }
@@ -113,7 +117,7 @@ export function AttachmentFileCard({
           <Icon className="size-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="max-w-[150px] truncate text-[13px] font-medium text-foreground">{attachment.displayName}</div>
+          <div className={cn(NAME_CLASS, onRemove && CLEAR_OF_REMOVE_CLASS)}>{attachment.displayName}</div>
           <div className="truncate text-[11px] text-muted-foreground">
             {attachment.mimeType} · {formatAttachmentSize(attachment.size)}
           </div>
@@ -131,14 +135,14 @@ export function AttachmentFileCard({
  */
 export function AttachmentSecretCard({ attachment, onClick, onRemove, className }: Omit<BaseAttachmentCardProps, "previewUrl">) {
   const { key, description, replace, lost } = attachment.secret ?? {}
-  const note = lost ? "Secret, not saved" : replace ? "Secret, replaces the saved one" : "Secret"
+  const note = lost ? "Secret, not saved" : replace ? "Replaces saved secret" : "Secret"
   const body = (
     <>
       <div className="flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
         <KeyRound className="size-5" aria-hidden />
       </div>
       <div className="min-w-0 flex-1">
-        <div className={cn("max-w-[150px] truncate text-[13px] font-medium text-foreground", key && !description && "font-mono")} title={attachment.displayName}>{attachment.displayName}</div>
+        <div className={cn(NAME_CLASS, onRemove && CLEAR_OF_REMOVE_CLASS, key && !description && "font-mono")} title={attachment.displayName}>{attachment.displayName}</div>
         <div className={cn("truncate text-[11px] text-muted-foreground", lost && "text-destructive")}>{note}</div>
       </div>
     </>

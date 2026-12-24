@@ -1,7 +1,8 @@
-import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { KeyRound, Loader2, Paperclip } from "lucide-react"
 import type { ChatAttachment } from "../../../shared/types"
 import { describeSecretDraft, stageSecret, type SecretSocket } from "../../lib/attach-secret"
+import { HOLDS_SHORTCUTS_ATTRIBUTE } from "../../lib/held-shortcuts"
 import { cn } from "../../lib/utils"
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogGhostButton, DialogHeader, DialogPrimaryButton, DialogTitle } from "../ui/dialog"
 import { MaskedValueInput } from "../ui/masked-value-input"
@@ -53,6 +54,10 @@ export function AttachMenu({ onFiles, onAddSecret, onDone }: {
  * One secret for the message: a name or a description, and its value. The
  * value lives in this component's state while the form is open and nowhere
  * else in the browser; it is mounted only then, so closing it drops it.
+ *
+ * What is typed while it is open has to land in it: the composer behind shows
+ * its text, and Enter there sends it. So nothing in here may leave the dialog
+ * without focus, or without a place in it for its focus trap to return to.
  */
 export function AddSecretDialog({ socket, chatId, projectId, editing, usedKeys, onAdded, onClose }: {
   socket: SecretSocket
@@ -73,11 +78,18 @@ export function AddSecretDialog({ socket, chatId, projectId, editing, usedKeys, 
   const [error, setError] = useState<string | null>(null)
   /** The project has a secret of this name. Adding again replaces it. */
   const [taken, setTaken] = useState<string | null>(null)
+  const labelInput = useRef<HTMLInputElement>(null)
   const valueInput = useRef<HTMLInputElement>(null)
+  // To the name, which is what to change if not to replace, and off the
+  // button, which now does something else.
+  useEffect(() => {
+    if (!taken) return
+    labelInput.current?.focus()
+    labelInput.current?.select()
+  }, [taken])
   const { problem, hint } = describeSecretDraft({ label, value }, { keepsValue: editing !== null, usedKeys })
 
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault()
+  const submit = async () => {
     if (saving) return
     if (problem) {
       setTried(true)
@@ -105,15 +117,26 @@ export function AddSecretDialog({ socket, chatId, projectId, editing, usedKeys, 
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose() }}>
-      <DialogContent size="sm">
-        <form onSubmit={(event) => void submit(event)} autoComplete="off">
+      <DialogContent size="sm" {...{ [HOLDS_SHORTCUTS_ATTRIBUTE]: "" }}>
+        <form
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault()
+            // Enter adds, and never replaces: a second press, or a held key,
+            // would answer the question before it was read.
+            if (!taken) void submit()
+          }}
+          autoComplete="off"
+        >
           <DialogHeader>
             <DialogTitle>{editing ? "Edit secret" : "Add secret"}</DialogTitle>
             <DialogDescription>The agent can use it, but only sees its name.</DialogDescription>
           </DialogHeader>
           <DialogBody className="space-y-3">
+            {/* No `autoFocus`: the dialog focuses its first field itself, and
+                React would do it before the focus trap is listening, which
+                then has nowhere to return focus to when something takes it. */}
             <input
-              autoFocus
+              ref={labelInput}
               value={label}
               onChange={(event) => {
                 setLabel(event.target.value)
@@ -125,7 +148,7 @@ export function AddSecretDialog({ socket, chatId, projectId, editing, usedKeys, 
                 event.preventDefault()
                 valueInput.current?.focus()
               }}
-              disabled={saving}
+              readOnly={saving}
               placeholder="Name or description"
               aria-label="Name or description"
               aria-describedby={`${formId}-note`}
@@ -143,7 +166,8 @@ export function AddSecretDialog({ socket, chatId, projectId, editing, usedKeys, 
                 id={`${formId}-value`}
                 label="value"
                 value={value}
-                disabled={saving}
+                disabled={false}
+                readOnly={saving}
                 placeholder={editing ? "Leave empty to keep the value" : "Value"}
                 inputRef={valueInput}
                 onChange={(next) => {
@@ -161,7 +185,13 @@ export function AddSecretDialog({ socket, chatId, projectId, editing, usedKeys, 
           </DialogBody>
           <DialogFooter>
             <DialogGhostButton type="button" onClick={onClose} disabled={saving}>Cancel</DialogGhostButton>
-            <DialogPrimaryButton type="submit" disabled={saving} className="gap-1.5">
+            <DialogPrimaryButton
+              type={taken ? "button" : "submit"}
+              // Not the second click of a double-click on Add.
+              onClick={taken ? (event) => { if (event.detail < 2) void submit() } : undefined}
+              aria-disabled={saving || undefined}
+              className={cn("gap-1.5", saving && "pointer-events-none bg-primary/20 text-primary/60")}
+            >
               {saving ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
               {taken ? "Replace" : editing ? "Save" : "Add"}
             </DialogPrimaryButton>

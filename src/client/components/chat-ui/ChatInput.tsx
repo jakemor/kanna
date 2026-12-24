@@ -13,7 +13,6 @@ import {
 } from "../../../shared/types"
 import { Button } from "../ui/button"
 import { Textarea } from "../ui/textarea"
-import { ScrollArea } from "../ui/scroll-area"
 import { cn, generateUUID } from "../../lib/utils"
 import { useComposer } from "../../hooks/useComposer"
 import { useIsStandalone } from "../../hooks/useIsStandalone"
@@ -39,6 +38,7 @@ import { ChatModePicker } from "./ChatPreferenceControls"
 import { ComposerHarnessMenu } from "./ComposerHarnessMenu"
 import { AttachmentFileCard, AttachmentImageCard, AttachmentSecretCard } from "../messages/AttachmentCard"
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover"
+import { ATTACHMENT_ID_ATTRIBUTE, AttachmentStrip } from "./AttachmentStrip"
 import { AddSecretDialog, AttachMenu } from "./AddSecret"
 import { unstageSecrets, type SecretSocket } from "../../lib/attach-secret"
 import { getChatViewer, useViewerStore, viewerAttachmentFromChat } from "../../stores/viewerStore"
@@ -632,6 +632,15 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
   // taken at its width would flip back the moment the text fit again.
   const [stackedByText, setStackedByText] = useState(false)
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const plusRef = useRef<HTMLButtonElement>(null)
+  /** How far the + menu opens from its button: clear of the whole composer. Over the card's text, it left bits of a line showing round it. */
+  const [attachMenuOffset, setAttachMenuOffset] = useState(8)
+  const handleAttachMenuOpenChange = (open: boolean) => {
+    const plus = plusRef.current?.getBoundingClientRect()
+    const surface = surfaceRef.current?.getBoundingClientRect()
+    if (open && plus && surface) setAttachMenuOffset(plus.top - surface.top + 8)
+    setAttachMenuOpen(open)
+  }
   const wrapMeasureRef = useRef<HTMLTextAreaElement>(null)
   /** How much of the surface's width is not the field, in the one-line shape. */
   const rowChromeRef = useRef(0)
@@ -1295,9 +1304,10 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
               />
   )
   const renderPlus = (sizeClassName: string, inert = false) => canAddSecret ? (
-                <Popover open={attachMenuOpen} onOpenChange={setAttachMenuOpen}>
+                <Popover open={attachMenuOpen} onOpenChange={handleAttachMenuOpenChange}>
                   <PopoverTrigger asChild>
                     <button
+                      ref={plusRef}
                       type="button"
                       aria-label="Add attachment"
                       disabled={disabled || inert}
@@ -1312,7 +1322,7 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
                       <Plus className="h-5 w-5" />
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent side="top" align="start" sideOffset={8} aria-label="Add attachment" className="w-auto min-w-44 p-1">
+                  <PopoverContent side="top" align="start" sideOffset={attachMenuOffset} aria-label="Add attachment" className="w-auto min-w-44 p-1">
                     <AttachMenu
                       onFiles={enqueueFiles}
                       onAddSecret={() => {
@@ -1556,38 +1566,37 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
             </div>
           ) : null}
           {attachments.length > 0 ? (
-            <ScrollArea className="overflow-x-auto overflow-y-hidden whitespace-nowrap px-2 pb-2">
-              <div className="flex items-end gap-2 pt-2">
-                {orderedAttachments.map((attachment) => (
-                  <div
-                    key={attachment.id}
-                    className={cn("flex shrink-0 flex-col justify-end", attachment.status === "failed" && "text-destructive")}
-                  >
-                    {attachment.kind === "image" ? (
-                      <AttachmentImageCard
-                        attachment={attachment}
-                        previewUrl={attachment.previewUrl}
-                        size="composer"
-                        onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
-                        onRemove={() => removeAttachment(attachment)}
-                      />
-                    ) : attachment.kind === "secret" ? (
-                      <AttachmentSecretCard
-                        attachment={attachment}
-                        onClick={canAddSecret ? () => setSecretForm({ editing: attachment }) : undefined}
-                        onRemove={() => removeAttachment(attachment)}
-                      />
-                    ) : (
-                      <AttachmentFileCard
-                        attachment={attachment}
-                        onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
-                        onRemove={() => removeAttachment(attachment)}
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </ScrollArea>
+            <AttachmentStrip ids={orderedAttachments.map((attachment) => attachment.id)}>
+              {orderedAttachments.map((attachment) => (
+                <div
+                  key={attachment.id}
+                  {...{ [ATTACHMENT_ID_ATTRIBUTE]: attachment.id }}
+                  className={cn("flex shrink-0 flex-col justify-end", attachment.status === "failed" && "text-destructive")}
+                >
+                  {attachment.kind === "image" ? (
+                    <AttachmentImageCard
+                      attachment={attachment}
+                      previewUrl={attachment.previewUrl}
+                      size="composer"
+                      onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
+                      onRemove={() => removeAttachment(attachment)}
+                    />
+                  ) : attachment.kind === "secret" ? (
+                    <AttachmentSecretCard
+                      attachment={attachment}
+                      onClick={canAddSecret ? () => setSecretForm({ editing: attachment }) : undefined}
+                      onRemove={() => removeAttachment(attachment)}
+                    />
+                  ) : (
+                    <AttachmentFileCard
+                      attachment={attachment}
+                      onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
+                      onRemove={() => removeAttachment(attachment)}
+                    />
+                  )}
+                </div>
+              ))}
+            </AttachmentStrip>
           ) : null}
 
           {recorder.errorMessage ? (

@@ -4,6 +4,7 @@ import {
   hasActiveTextSelection,
   RESTORE_CHAT_INPUT_FOCUS_EVENT,
   resolveChatFocusAction,
+  restoreChatInputFocus,
   shouldComposerClaimFocus,
 } from "./chatFocusPolicy"
 
@@ -113,9 +114,7 @@ export function useStickyChatFocus({ rootRef, fallbackRef, enabled, canCancel, a
 
     const handleRestoreFocus = () => {
       pointerStartTarget = null
-      const fallback = fallbackRef.current
-      if (!fallback || fallback.disabled) return
-      fallback.focus({ preventScroll: true })
+      restoreChatInputFocus(fallbackRef.current, document)
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {

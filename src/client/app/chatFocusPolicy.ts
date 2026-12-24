@@ -59,6 +59,23 @@ export function hasActiveFocusOverlay(document: Document): boolean {
   return Boolean(document.querySelector(`[${FOCUS_FALLBACK_IGNORE_ATTRIBUTE}][data-state='open']`))
 }
 
+/**
+ * Gives the composer focus as a layer closes, unless another one is open: a
+ * menu's close animation ends after the dialog picked from it has opened, and
+ * what is typed next is meant for the dialog. Then focus stays in that layer,
+ * and goes to it if the closing one left it nowhere.
+ */
+export function restoreChatInputFocus(fallback: HTMLTextAreaElement | null, document: Document) {
+  const layers = document.querySelectorAll<HTMLElement>(`[${FOCUS_FALLBACK_IGNORE_ATTRIBUTE}][data-state='open']`)
+  const topLayer = layers[layers.length - 1]
+  if (topLayer) {
+    if (!document.activeElement || document.activeElement === document.body) topLayer.focus({ preventScroll: true })
+    return
+  }
+  if (!fallback || fallback.disabled) return
+  fallback.focus({ preventScroll: true })
+}
+
 export function hasActiveTextSelection(selection: Selection | null | undefined): boolean {
   if (!selection) return false
   return !selection.isCollapsed && selection.toString().trim().length > 0

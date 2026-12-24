@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { KANNA_CHAT_LINK_INSTRUCTIONS } from "../shared/chat-links"
 import { buildKannaAgentTrailer } from "./attribution"
-import { buildKannaSystemInstructions, buildKannaSystemMessage, buildKannaToolCliInstructions, KANNA_DELEGATOR_INSTRUCTIONS, KANNA_ORCHESTRATION_INSTRUCTIONS, KANNA_VISUALIZATION_INSTRUCTIONS } from "./harness-instructions"
+import { buildKannaSystemInstructions, buildKannaSystemMessage, buildKannaToolCliInstructions, KANNA_DELEGATOR_INSTRUCTIONS, KANNA_FILE_INSTRUCTIONS, KANNA_ORCHESTRATION_INSTRUCTIONS, KANNA_VISUALIZATION_INSTRUCTIONS } from "./harness-instructions"
 import { kannaCliCommand } from "./secrets"
 import { KANNA_TOOL_DESCRIPTION_LIMIT, KANNA_TOOL_NAMES, kannaToolSpecs } from "./kanna-tools"
 import { SHOW_VISUALIZATION_TOOL } from "./kanna-visualization-tool"
@@ -21,6 +21,15 @@ describe("buildKannaSystemInstructions", () => {
     expect(buildKannaSystemInstructions(AGENT_ID)).toContain(KANNA_ORCHESTRATION_INSTRUCTIONS)
     expect(buildKannaSystemInstructions(AGENT_ID, { tools: false })).not.toContain("create_chat")
     expect(buildKannaSystemMessage(AGENT_ID, { tools: false })).not.toContain("create_chat")
+  })
+
+  test("says to send a file with the tool, in one short rule, to every harness that has it", () => {
+    expect(KANNA_FILE_INSTRUCTIONS).toContain("call `send_attachments`")
+    expect(KANNA_FILE_INSTRUCTIONS).toContain("Local paths in Markdown don't display")
+    expect(KANNA_FILE_INSTRUCTIONS.length).toBeLessThan(300)
+    expect(buildKannaSystemInstructions(AGENT_ID)).toContain(KANNA_FILE_INSTRUCTIONS)
+    expect(buildKannaSystemInstructions(AGENT_ID, { tools: "cli" })).toContain(KANNA_FILE_INSTRUCTIONS)
+    expect(buildKannaSystemInstructions(AGENT_ID, { tools: false })).not.toContain("send_attachments")
   })
 
   test("tells a delegator to hand work on, and no other chat", () => {

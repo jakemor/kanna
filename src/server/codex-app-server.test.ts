@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { buildKannaAgentId } from "./attribution"
 import { buildCodexMcpIsolationConfig, CodexAppServerManager } from "./codex-app-server"
+import { buildCodexAdditionalContext, contextItems } from "./codex-instructions"
+import { buildKannaSystemInstructions } from "./harness-instructions"
 
 class FakeCodexProcess extends EventEmitter {
   readonly stdin = new PassThrough()
@@ -319,9 +325,88 @@ describe("CodexAppServerManager", () => {
     expect(process.messages.filter((message: any) => message.method === "thread/resume")).toHaveLength(0)
     const turnStarts = process.messages.filter((message: any) => message.method === "turn/start") as any[]
     expect(turnStarts.map((message) => message.params.threadId)).toEqual(["thread-1", "thread-1", "thread-1"])
-    expect(turnStarts.map((message) => message.params.collaborationMode.settings.developer_instructions.includes("# This chat is a delegator")))
+    expect(turnStarts.map((message) => message.params.additionalContext.kanna_05_delegator.value.includes("# This chat is a delegator")))
       .toEqual([false, true, false])
-    expect(turnStarts.every((message) => message.params.collaborationMode.settings.developer_instructions.includes("# Kanna chats"))).toBe(true)
+    expect(turnStarts.every((message) => message.params.additionalContext.kanna_04_chats_1.value.includes("# Kanna chats"))).toBe(true)
+  })
+
+  describe("Kanna's instructions", () => {
+    /** A Codex of `version` that completes every turn at once, compacting in the ones named. */
+    async function runTurns(args: {
+      version: string
+      sessionToken?: string | null
+      rolloutPath?: string
+      turns: Array<{ planMode?: boolean; delegator?: boolean; model?: string; compacts?: boolean }>
+    }) {
+      let turns = 0
+      const process = new FakeCodexProcess((message, child) => {
+        const reply = (result: unknown) => child.writeServerMessage({ id: message.id, result })
+        if (message.method === "initialize") reply({ userAgent: `kanna_desktop/${args.version} (Ubuntu 26.4.0; x86_64)` })
+        else if (message.method === "thread/start" || message.method === "thread/resume") reply({ thread: { id: "thread-1", path: args.rolloutPath }, model: "gpt-6.3-astra" })
+        else if (message.method === "thread/inject_items") reply({})
+        else if (message.method === "turn/start") {
+          const { compacts } = args.turns[turns]!
+          const turn = { id: `turn-${++turns}`, status: "completed", error: null }
+          reply({ turn })
+          if (compacts) child.writeServerMessage({ method: "item/completed", params: { threadId: "thread-1", turnId: turn.id, item: { type: "contextCompaction", id: "c" } } })
+          child.writeServerMessage({ method: "turn/completed", params: { threadId: "thread-1", turn } })
+        }
+      })
+      const manager = new CodexAppServerManager({ spawnProcess: () => process as never })
+      await manager.startSession({ chatId: "chat-1", cwd: "/tmp/project", model: "gpt-6.3-astra", sessionToken: args.sessionToken ?? null })
+      for (const { planMode = false, delegator, model = "gpt-6.3-astra" } of args.turns) {
+        const turn = await manager.startTurn({ chatId: "chat-1", model, content: "go", planMode, delegator, onToolRequest: async () => ({}) })
+        await collectStream(turn.stream)
+      }
+      const sent = process.messages as any[]
+      return {
+        methods: sent.map((message) => message.method).filter((method) => method === "turn/start" || method === "thread/inject_items"),
+        turnStarts: sent.filter((message) => message.method === "turn/start").map((message) => message.params),
+        injected: sent.filter((message) => message.method === "thread/inject_items").map((message) => message.params.items),
+      }
+    }
+    const partsFor = (model = "gpt-6.3-astra", delegator?: boolean) => buildCodexAdditionalContext(buildKannaAgentId("codex", model), { delegator })
+
+    test("go with every turn in both modes, and leave the mode's own text to Codex", async () => {
+      const { turnStarts, injected } = await runTurns({
+        version: "0.177.3",
+        turns: [{}, { planMode: true, compacts: true }, { model: "gpt-5.6-sol", delegator: true }],
+      })
+      expect(turnStarts.map((params) => params.additionalContext)).toEqual([partsFor(), partsFor(), partsFor("gpt-5.6-sol", true)])
+      expect(turnStarts.map((params) => params.collaborationMode.mode)).toEqual(["default", "plan", "default"])
+      expect(turnStarts.every((params) => params.collaborationMode.settings.developer_instructions === null)).toBe(true)
+      // This Codex keeps them through a compaction.
+      expect(injected).toEqual([])
+    })
+
+    test("are put back once, before the next turn, when an older Codex compacts them away", async () => {
+      const { methods, injected } = await runTurns({ version: "0.170.0", turns: [{}, { compacts: true }, {}, {}] })
+      expect(methods).toEqual(["turn/start", "turn/start", "thread/inject_items", "turn/start", "turn/start"])
+      expect(injected).toEqual([contextItems(partsFor())])
+    })
+
+    test("are not sent again to a thread an older Codex resumes, until one changes", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "kanna-rollout-"))
+      const rolloutPath = join(dir, "rollout.jsonl")
+      await writeFile(rolloutPath, contextItems(partsFor()).map((payload) => JSON.stringify({ type: "response_item", payload })).join("\n"))
+      const { turnStarts } = await runTurns({
+        version: "0.172.0", sessionToken: "thread-1", rolloutPath, turns: [{}, { delegator: true }, {}],
+      })
+      expect(turnStarts.map((params) => Object.keys(params.additionalContext))).toEqual([[], ["kanna_05_delegator"], ["kanna_05_delegator"]])
+      expect(turnStarts[1].additionalContext.kanna_05_delegator).toEqual(partsFor(undefined, true).kanna_05_delegator)
+      expect(turnStarts[2].additionalContext.kanna_05_delegator).toEqual(partsFor().kanna_05_delegator)
+
+      // A current Codex remembers for itself, and has to be given the whole set.
+      const current = await runTurns({ version: "0.177.3", sessionToken: "thread-1", rolloutPath, turns: [{}] })
+      expect(current.turnStarts[0].additionalContext).toEqual(partsFor())
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    test("a Codex too old for additionalContext gets them the old way", async () => {
+      const { turnStarts } = await runTurns({ version: "0.130.0", turns: [{}] })
+      expect(turnStarts[0].additionalContext).toBeUndefined()
+      expect(turnStarts[0].collaborationMode.settings.developer_instructions).toBe(buildKannaSystemInstructions(buildKannaAgentId("codex", "gpt-6.3-astra")))
+    })
   })
 
   test("sends an explicit null service tier when fast mode is off", async () => {
@@ -816,6 +901,8 @@ describe("CodexAppServerManager", () => {
     expect(process.killed).toBe(true)
     expect((process.messages.find((message: any) => message.method === "thread/start") as any)?.params.model).toBe("gpt-5.5")
     expect((process.messages.find((message: any) => message.method === "turn/start") as any)?.params.model).toBe("gpt-5.5")
+    // A title or a commit message is no chat's: Kanna's instructions would only be paid for.
+    expect((process.messages.find((message: any) => message.method === "turn/start") as any)?.params.additionalContext).toBeUndefined()
   })
 
   test("maps command execution and agent output into the shared transcript stream", async () => {

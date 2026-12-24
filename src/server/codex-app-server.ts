@@ -13,11 +13,21 @@ import type {
 import type { HarnessEvent, HarnessToolRequest, HarnessTurn } from "./harness-types"
 import { appendSystemMessageBlock, buildSkillSystemMessage } from "./harness-skills"
 import { buildKannaAgentId } from "./attribution"
+import {
+  buildCodexAdditionalContext,
+  codexContextSupport,
+  contextItems,
+  partsHeldByRollout,
+  readRollout,
+  type CodexAdditionalContext,
+  type CodexContextSupport,
+} from "./codex-instructions"
 import { buildKannaSystemInstructions } from "./harness-instructions"
 import { AsyncQueue } from "./async-queue"
 import type { SubagentActivityUpdate } from "./background-tasks"
 import type { KannaToolHost } from "./kanna-tools"
 import { createKannaMcpServer } from "./kanna-mcp"
+import { LOG_PREFIX } from "../shared/branding"
 import { asNumber, asRecord } from "../shared/json"
 import { timestamped } from "./transcript"
 import {
@@ -57,6 +67,7 @@ import {
   type SkillsListParams,
   type SkillsListResponse,
   type ThreadItem,
+  type ThreadInjectItemsParams,
   type ThreadResumeParams,
   type ThreadResumeResponse,
   type ThreadForkParams,
@@ -188,6 +199,30 @@ interface SessionContext {
   closed: boolean
   /** The thread was started with the user's MCP servers off (`StartCodexSessionArgs.disablePreconfiguredMcp`). */
   disablePreconfiguredMcp: boolean
+  /** What this process does with Kanna's instructions, for its Codex version. See `codex-instructions.ts`. */
+  contextSupport: CodexContextSupport
+  /**
+   * The thread's rollout file, until its first turn here reads what the thread
+   * already holds from it. Only set for a resume or fork on a Codex that would
+   * send the instructions again.
+   */
+  heldPartsRollout: string | null
+  /** Parts the resumed thread already held, which this process's Codex was never given. */
+  heldParts: CodexAdditionalContext
+  /** Every part the thread should hold, as of the last turn. */
+  instructionParts: CodexAdditionalContext
+  /** The thread was compacted since the last turn started. */
+  compacted: boolean
+}
+
+function newInstructionState() {
+  return {
+    contextSupport: codexContextSupport(null),
+    heldPartsRollout: null as string | null,
+    heldParts: {} as CodexAdditionalContext,
+    instructionParts: {} as CodexAdditionalContext,
+    compacted: false,
+  }
 }
 
 export interface StartCodexSessionArgs {
@@ -232,6 +267,8 @@ export interface StartCodexTurnArgs {
    * intent visible to the model regardless.
    */
   skills?: { name: string; path: string }[]
+  /** false for a prompt of Kanna's own (a title, a commit message), which has no chat to be told about. */
+  instructions?: boolean
   planMode: boolean
   onToolRequest: (request: HarnessToolRequest) => Promise<unknown>
   onApprovalRequest?: PendingTurn["onApprovalRequest"]
@@ -1010,6 +1047,7 @@ export class CodexAppServerManager {
       stderrLines: [],
       closed: false,
       disablePreconfiguredMcp: false,
+      ...newInstructionState(),
     }
     this.attachListeners(context)
     try {
@@ -1064,12 +1102,13 @@ export class CodexAppServerManager {
       stderrLines: [],
       closed: false,
       disablePreconfiguredMcp,
+      ...newInstructionState(),
     }
     this.sessions.set(args.chatId, context)
     this.attachListeners(context)
 
     try {
-      await this.sendRequest(context, "initialize", {
+      const initialized = await this.sendRequest<{ userAgent?: string } | null>(context, "initialize", {
         clientInfo: {
           name: "kanna_desktop",
           title: "Kanna",
@@ -1079,6 +1118,7 @@ export class CodexAppServerManager {
           experimentalApi: true,
         },
       } satisfies InitializeParams)
+      context.contextSupport = codexContextSupport(initialized?.userAgent)
       this.writeMessage(context, {
         method: "initialized",
       })
@@ -1158,10 +1198,56 @@ export class CodexAppServerManager {
       }
 
       context.sessionToken = response.thread.id
+      const continues = Boolean(args.pendingForkSessionToken || args.sessionToken) && !resumeFellBack
+      if (continues && !context.contextSupport.rememberedOnResume) context.heldPartsRollout = response.thread.path ?? null
       return { sessionToken: context.sessionToken, resumeFellBack }
     } catch (error) {
       this.stopSession(args.chatId)
       throw error
+    }
+  }
+
+  /**
+   * Kanna's instructions for the next turn, as this Codex takes them. Also
+   * puts back what a compaction dropped: before the turn rather than after the
+   * one that compacted, since a chat may never have another.
+   */
+  private async turnInstructions(context: SessionContext, agentId: string, delegator: boolean | undefined): Promise<{
+    developerInstructions: string | null
+    additionalContext?: CodexAdditionalContext
+  }> {
+    const { contextSupport: support } = context
+    if (!support.accepted) return { developerInstructions: buildKannaSystemInstructions(agentId, { delegator }) }
+
+    if (context.compacted) {
+      context.compacted = false
+      const lost = Object.fromEntries(Object.entries(context.instructionParts)
+        .filter(([key]) => !support.keptByCompaction || context.heldParts[key]))
+      if (Object.keys(lost).length > 0 && context.sessionToken) {
+        await this.sendRequest(context, "thread/inject_items", {
+          threadId: context.sessionToken,
+          items: contextItems(lost),
+        } satisfies ThreadInjectItemsParams).catch((error) => {
+          console.warn(LOG_PREFIX, "Could not put Kanna's instructions back after a Codex compaction", error)
+        })
+      }
+    }
+
+    const parts = buildCodexAdditionalContext(agentId, { delegator })
+    if (context.heldPartsRollout) {
+      const rollout = await readRollout(context.heldPartsRollout)
+      context.heldPartsRollout = null
+      for (const key of partsHeldByRollout(rollout, parts)) context.heldParts[key] = parts[key]!
+    }
+    // Left out for as long as the value stands. A changed one is sent, and is
+    // from then on Codex's to remember.
+    for (const key of Object.keys(context.heldParts)) {
+      if (parts[key]?.value !== context.heldParts[key]!.value) delete context.heldParts[key]
+    }
+    context.instructionParts = parts
+    return {
+      developerInstructions: null,
+      additionalContext: Object.fromEntries(Object.entries(parts).filter(([key]) => !context.heldParts[key])),
     }
   }
 
@@ -1212,6 +1298,9 @@ export class CodexAppServerManager {
       for (const skill of args.skills ?? []) {
         input.push({ type: "skill", name: skill.name, path: skill.path })
       }
+      const instructions = args.instructions === false
+        ? { developerInstructions: null }
+        : await this.turnInstructions(context, buildKannaAgentId("codex", args.model), args.delegator)
       const response = await this.sendRequest<TurnStartResponse>(context, "turn/start", {
         threadId: context.sessionToken ?? "",
         input,
@@ -1225,12 +1314,12 @@ export class CodexAppServerManager {
           settings: {
             model: args.model,
             reasoning_effort: args.effort ?? null,
-            // Codex's instruction channel is per-turn, not per-session: this is
-            // re-sent every turn by design. It appends to the built-in
-            // developer message rather than replacing it.
-            developer_instructions: buildKannaSystemInstructions(buildKannaAgentId("codex", args.model), { delegator: args.delegator }),
+            // null is Codex's own text for the mode. Anything else replaces it,
+            // plan mode's included, and is dropped for most models in default mode.
+            developer_instructions: instructions.developerInstructions,
           },
         },
+        ...(instructions.additionalContext ? { additionalContext: instructions.additionalContext } : {}),
       } satisfies TurnStartParams)
       if (context.pendingTurn) {
         context.pendingTurn.turnId = response.turn.id
@@ -1308,6 +1397,7 @@ export class CodexAppServerManager {
         effort: args.effort,
         serviceTier: args.serviceTier ?? "fast",
         content: args.prompt,
+        instructions: false,
         planMode: false,
         onToolRequest: async () => ({}),
       })
@@ -1661,6 +1751,7 @@ export class CodexAppServerManager {
         this.handleItemStarted(pendingTurn, notification.params)
         return
       case "item/completed":
+        if ((notification.params.item as { type: string }).type === "contextCompaction") context.compacted = true
         this.handleItemCompleted(pendingTurn, notification.params)
         return
       case "item/plan/delta":
@@ -1670,6 +1761,7 @@ export class CodexAppServerManager {
         await this.handleTurnCompleted(context, notification.params)
         return
       case "thread/compacted":
+        context.compacted = true
         this.handleContextCompacted(pendingTurn, notification.params)
         return
       case "error":

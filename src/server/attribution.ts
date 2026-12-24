@@ -4,7 +4,7 @@
  * Harness commits (advisory): buildKannaAttributionInstructions is appended to
  * each provider's system prompt (via harness-instructions.ts) — natively for
  * claude (systemPrompt.append), pi (DefaultResourceLoader.appendSystemPrompt)
- * codex (collaborationMode.settings.developer_instructions) and antigravity
+ * codex (`additionalContext`, codex-instructions.ts) and antigravity
  * (`_meta.antigravity.systemPrompt.append` on session/new). Cursor and
  * grok expose no append hook, so they ride the same user-text <system-message>
  * path the skill failsafe uses. All of these are instructions to a model:

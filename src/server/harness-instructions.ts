@@ -94,6 +94,19 @@ export function buildKannaToolCliInstructions(cli: string = kannaCliCommand()): 
   ].join("\n")
 }
 
+/**
+ * An agent that writes `![Preview](./out.png)` shows nothing: the path is on
+ * this machine and the reader is a browser or a phone. The tool's own
+ * description says how to send a file, but Codex defers MCP tools and shows
+ * the model only their namespace, so the rule has to be here. `reply-files.ts`
+ * catches the ones that still slip through.
+ */
+export const KANNA_FILE_INSTRUCTIONS = [
+  "# Showing files",
+  "",
+  "To show the user an image, video or file, call `send_attachments` with its path. Local paths in Markdown don't display or download: never write `![Preview](./out.png)` or `[Download](./out.zip)`.",
+].join("\n")
+
 /** For a harness that takes no MCP tools from Kanna (grok): the commands are how it reaches them. */
 const KANNA_CLI_ONLY_NOTE = "You have no Kanna tools to call directly. Where the sections below name one, run it as this command."
 
@@ -120,17 +133,30 @@ export const KANNA_VISUALIZATION_INSTRUCTIONS = [
  * chat tools, so a harness without them is told nothing of it.
  */
 export function buildKannaSystemInstructions(agentId: string, options?: KannaInstructionOptions): string {
+  return kannaInstructionSections(agentId, options).map((section) => section.text).join("\n\n")
+}
+
+/**
+ * The same instructions in their parts, for a harness that is sent them by
+ * part and re-sent only the ones that change (`codex-instructions.ts`).
+ */
+export function kannaInstructionSections(agentId: string, options?: KannaInstructionOptions): KannaInstructionSection[] {
   const tools = options?.tools ?? true
   const cli = buildKannaToolCliInstructions(options?.cliCommand)
   return [
-    buildKannaAttributionInstructions(agentId),
-    KANNA_CHAT_LINK_INSTRUCTIONS,
-    ...(tools === "cli" ? [`${cli}\n\n${KANNA_CLI_ONLY_NOTE}`] : []),
-    ...(tools ? [KANNA_ORCHESTRATION_INSTRUCTIONS] : []),
-    ...(tools && options?.delegator ? [KANNA_DELEGATOR_INSTRUCTIONS] : []),
-    ...(tools ? [KANNA_VISUALIZATION_INSTRUCTIONS] : []),
-    ...(tools === true ? [cli] : []),
-  ].join("\n\n")
+    { name: "attribution", text: buildKannaAttributionInstructions(agentId) },
+    { name: "chat_links", text: KANNA_CHAT_LINK_INSTRUCTIONS },
+    ...(tools === "cli" ? [{ name: "commands", text: `${cli}\n\n${KANNA_CLI_ONLY_NOTE}` } as const] : []),
+    ...(tools ? [{ name: "files", text: KANNA_FILE_INSTRUCTIONS }, { name: "chats", text: KANNA_ORCHESTRATION_INSTRUCTIONS }] as const : []),
+    ...(tools && options?.delegator ? [{ name: "delegator", text: KANNA_DELEGATOR_INSTRUCTIONS } as const] : []),
+    ...(tools ? [{ name: "visualizations", text: KANNA_VISUALIZATION_INSTRUCTIONS } as const] : []),
+    ...(tools === true ? [{ name: "commands", text: cli } as const] : []),
+  ]
+}
+
+export interface KannaInstructionSection {
+  name: "attribution" | "chat_links" | "files" | "chats" | "delegator" | "visualizations" | "commands"
+  text: string
 }
 
 export interface KannaInstructionOptions {

@@ -113,6 +113,7 @@ export interface CollaborationMode {
   settings: {
     model: string | null
     reasoning_effort: ReasoningEffort | null
+    /** null is Codex's own text for the mode. In default mode most models' catalog text wins over a string here. */
     developer_instructions: string | null
   }
 }
@@ -127,6 +128,18 @@ export interface TurnStartParams {
   effort?: ReasoningEffort | null
   serviceTier?: ServiceTier | null
   collaborationMode?: CollaborationMode | null
+  /**
+   * Parts of context by key, in key order. Codex sends the model one when it
+   * is new or its value changed, and holds the set until the next map. A value
+   * over 1,000 tokens (UTF-8 bytes over 4) is cut.
+   */
+  additionalContext?: Record<string, { kind: "application" | "untrusted"; value: string }> | null
+}
+
+/** Raw Responses API items, appended to the history the model sees. */
+export interface ThreadInjectItemsParams {
+  threadId: string
+  items: unknown[]
 }
 
 export interface TurnInterruptParams {
@@ -209,6 +222,8 @@ export interface ThreadSummary {
   id: string
   /** Set on a thread an agent spawned: the thread that spawned it. */
   parentThreadId?: string | null
+  /** The thread's rollout file. */
+  path?: string | null
 }
 
 export interface ThreadStartResponse {

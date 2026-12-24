@@ -6,6 +6,7 @@ import remarkParse from "remark-parse"
 import remarkRehype from "remark-rehype"
 import { unified } from "unified"
 import { visit } from "unist-util-visit"
+import { plainPathHref } from "../../shared/reply-files"
 
 /**
  * Parsed markdown, cached by source text.
@@ -20,7 +21,7 @@ import { visit } from "unist-util-visit"
  * The pipeline mirrors what react-markdown does with the same options
  * (`remark-parse`, `remark-gfm`, `remark-rehype`, then its post pass that
  * neutralizes raw HTML and sanitizes URL attributes), so the output is the
- * same tree `<Markdown>` would have built. Keep them in step if the
+ * same tree `<Markdown>` would have built, but for `file:` links to local files. Keep them in step if the
  * transcript's markdown options change.
  *
  * Bounded by source characters, not entries: one 200 KB message costs what
@@ -52,7 +53,8 @@ function parse(text: string): Root {
         if (!Object.hasOwn(urlAttributes, key) || !Object.hasOwn(node.properties, key)) continue
         const test = urlAttributes[key]
         if (test === null || test.includes(node.tagName)) {
-          node.properties[key] = defaultUrlTransform(String(node.properties[key] || ""))
+          // A `file:` address is a local path, and the transform would blank it.
+          node.properties[key] = defaultUrlTransform(plainPathHref(String(node.properties[key] || "")))
         }
       }
     }

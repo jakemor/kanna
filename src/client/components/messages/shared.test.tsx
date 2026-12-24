@@ -6,6 +6,8 @@ import { MemoryRouter } from "react-router-dom"
 import { TranscriptRenderOptionsProvider } from "./render-context"
 import { TranscriptMarkdown } from "./shared"
 import { createMarkdownComponents, markdownComponents, OpenLocalLinkProvider } from "./shared"
+import { AssistantText } from "./TextMessage"
+import type { ReplyFile } from "../../../shared/reply-files"
 
 describe("markdownComponents", () => {
   test("exports recognize absolute chat links against the source origin, not the viewer", () => {
@@ -129,3 +131,40 @@ describe("a ticket link in an older chat", () => {
   })
 })
 
+
+describe("local files in a reply", () => {
+  const file = (path: string, kind: ReplyFile["kind"] = "image"): ReplyFile => ({
+    type: "attachment", path, name: path.split("/").pop()!, kind, mimeType: "", size: 1, url: `/api/chats/c/media/copy-${path.split("/").pop()}`,
+  })
+  const render = (text: string, files?: ReplyFile[]) => renderToStaticMarkup(
+    <OpenLocalLinkProvider onOpenLocalLink={() => {}}><AssistantText text={text} files={files} /></OpenLocalLinkProvider>
+  )
+
+  test("an image or link with a copy uses the copy, whatever form the path took", () => {
+    const html = render("![Preview](./out/a%20b.png) [Clip](file:///tmp/clip.mp4) ![Movie](/tmp/movie.mp4) [Data](data.csv)", [
+      file("./out/a b.png"), file("/tmp/clip.mp4", "video"), file("/tmp/movie.mp4", "video"), file("data.csv", "file"),
+    ])
+    expect(html).toContain('<img src="/api/chats/c/media/copy-a b.png" alt="Preview"')
+    expect(html).toContain('<a href="/api/chats/c/media/copy-clip.mp4"')
+    expect(html).toContain('<video src="/api/chats/c/media/copy-movie.mp4"')
+    expect(html).toContain('<a href="/api/chats/c/media/copy-data.csv"')
+  })
+
+  test("one without a copy shows its name and path, not a broken image or a dead link", () => {
+    const html = render("![Preview](./out/gone.png) [Archive](out.zip)")
+    expect(html).not.toContain("<img")
+    expect(html).not.toContain("<a ")
+    for (const text of ["Preview", "./out/gone.png", "Archive", "out.zip"]) expect(html).toContain(text)
+  })
+
+  test("web images, and links to source files, are what they were", () => {
+    const html = render("![Web](https://example.com/x.png) [Source](/repo/src/app.ts#L10) [Relative](src/app.ts) [File](file:///repo/a.ts#L3)")
+    expect(html).toContain('<img src="https://example.com/x.png" alt="Web"/>')
+    expect(html).toContain('href="/repo/src/app.ts#L10"')
+    expect(html).toContain('href="src/app.ts"')
+    // It opens in the editor like any absolute path. It used to be blanked.
+    expect(html).toContain('href="/repo/a.ts#L3"')
+    // A sent file's own address is a page to open, not a path on the machine.
+    expect(render("[Sent](/api/chats/c/media/x.png)")).toContain('href="/api/chats/c/media/x.png" target="_blank"')
+  })
+})

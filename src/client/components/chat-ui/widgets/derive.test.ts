@@ -51,6 +51,11 @@ describe("deriveSentAttachments", () => {
     expect(deriveSentAttachments(entries).map((attachment) => attachment.name)).toEqual(["two.png", "notes.txt", "one.png"])
   })
 
+  test("includes the files a reply showed by their path", () => {
+    const reply = { _id: "r1", createdAt: 1, kind: "assistant_text", text: "![One](one.png)", files: [{ ...file("one.png"), path: "one.png" }] } as TranscriptEntry
+    expect(deriveSentAttachments([reply]).map((attachment) => attachment.name)).toEqual(["one.png"])
+  })
+
   test("skips failed calls, other tools, and results with no usable attachments", () => {
     const entries = [
       toolCall("send_attachments", "s1", {}),

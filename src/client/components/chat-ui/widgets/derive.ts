@@ -36,6 +36,12 @@ export function deriveSentAttachments(entries: readonly TranscriptEntry[]): Widg
       attachmentToolIds.add(entry.tool.toolId)
       continue
     }
+    if (entry.kind === "assistant_text") {
+      displayAttachments(entry.files).forEach((attachment, index) => {
+        attachments.push({ ...attachment, key: `${entry._id}:${index}` })
+      })
+      continue
+    }
     if (entry.kind !== "tool_result" || entry.isError || !attachmentToolIds.has(entry.toolId)) continue
     displayAttachments(entry.content).forEach((attachment, index) => {
       attachments.push({ ...attachment, key: `${entry._id}:${index}` })

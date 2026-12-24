@@ -108,6 +108,7 @@ function hydrateEntry(entry: Exclude<TranscriptEntry, { kind: "tool_result" }>):
         ...createBaseMessage(entry),
         kind: "assistant_text",
         text: entry.text,
+        files: entry.files,
       }
     case "tool_call":
       return hydrateToolCall(entry)

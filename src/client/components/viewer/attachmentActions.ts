@@ -1,5 +1,7 @@
+import type { MouseEvent } from "react"
+import type { DisplayAttachment } from "../../../shared/display-tools"
 import { isMacApp } from "../../lib/macApp"
-import { openViewer, type ViewerAttachment } from "../../stores/viewerStore"
+import { openViewer, viewerAttachmentFromDisplay, type ViewerAttachment } from "../../stores/viewerStore"
 import { attachmentOpenAction } from "./attachmentOpenAction"
 
 export { attachmentOpenAction, opensInBrowser, type AttachmentOpenAction } from "./attachmentOpenAction"
@@ -10,6 +12,17 @@ export function activateAttachment(attachment: ViewerAttachment) {
   if (action === "preview") openViewer({ kind: "attachment", attachment })
   else if (action === "tab") openAttachmentInNewTab(attachment)
   else downloadAttachment(attachment)
+}
+
+/**
+ * A plain click does what the file allows (`activateAttachment`): the viewer,
+ * a new tab, or a download. A modified or middle click keeps the link's own
+ * behavior, which is why these stay links rather than buttons.
+ */
+export function openAttachment(event: MouseEvent<HTMLAnchorElement>, attachment: DisplayAttachment) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  activateAttachment(viewerAttachmentFromDisplay(attachment))
 }
 
 function absoluteUrl(url: string) {

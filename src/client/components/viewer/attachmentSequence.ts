@@ -8,7 +8,8 @@ import type { ViewerNavigation } from "./ViewerSurface"
 /**
  * Every attachment the viewer can step through in a chat, in transcript
  * order: the files a prompt carried, and the ones an agent sent
- * (send_attachments, generate_images), each where it appears.
+ * (send_attachments, generate_images) or showed in a reply, each where it
+ * appears.
  *
  * Only what opens in the viewer. A file a click sends to a tab or a download
  * (a Word file, a CSV an agent sent as a download) would be a step that
@@ -33,6 +34,8 @@ export function chatAttachmentSequence(entries: readonly TranscriptEntry[]): Vie
       for (const attachment of entry.attachments ?? []) {
         if (attachment.contentUrl) add(viewerAttachmentFromChat(attachment))
       }
+    } else if (entry.kind === "assistant_text") {
+      for (const attachment of displayAttachments(entry.files)) add(viewerAttachmentFromDisplay(attachment))
     } else if (entry.kind === "tool_call" && entry.tool.toolKind === "display" && ATTACHMENT_TOOL_NAMES.includes(entry.tool.toolName)) {
       attachmentToolIds.add(entry.tool.toolId)
     } else if (entry.kind === "tool_result" && !entry.isError && attachmentToolIds.has(entry.toolId)) {

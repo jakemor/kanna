@@ -28,6 +28,7 @@ import {
   tracksUnread,
 } from "./events"
 import { resolveLocalPath } from "./paths"
+import { copyReplyFiles } from "./reply-files"
 // The sidebar's own quantization, imported rather than duplicated so the two
 // cannot drift: if the wire resolution changes, this bump condition follows.
 import { SIDEBAR_ACTIVITY_RESOLUTION_MS } from "./read-models"
@@ -2297,7 +2298,7 @@ export class EventStore {
       // Bytes the header points at go to disk first (image files, then the
       // payload line), so a header on disk never names something missing.
       if (entry.kind === "tool_result" && !entry.trimmed) await this.loadTranscriptAsync(chatId)
-      const stored = await externalizeEntryImages(entry, { dataDir: this.dataDir, chatId })
+      const stored = await this.withReplyFiles(chatId, await externalizeEntryImages(entry, { dataDir: this.dataDir, chatId }))
       const { header, payload } = splitTranscriptEntry(stored, (toolId) => this.isInlineResult(chatId, toolId))
       if (payload) {
         const line = serializeTranscriptPayload(payload)
@@ -2317,6 +2318,20 @@ export class EventStore {
       }
     })
     return write
+  }
+
+  /**
+   * An agent's reply with copies of the local files it shows. Not for a chat
+   * that runs on another machine: its paths are that machine's, and the copies
+   * made there come with it.
+   */
+  private async withReplyFiles(chatId: string, entry: TranscriptEntry): Promise<TranscriptEntry> {
+    if (entry.kind !== "assistant_text" || entry.files || entry.hidden || entry.parentToolUseId) return entry
+    const chat = this.state.chatsById.get(chatId)
+    const project = chat && !chat.remote ? this.state.projectsById.get(chat.projectId) : undefined
+    if (!project) return entry
+    const files = await copyReplyFiles(entry.text, { chatId, dataDir: this.dataDir, projectRoot: project.localPath })
+    return files.length > 0 ? { ...entry, files } : entry
   }
 
   async enqueueMessage(chatId: string, message: Omit<QueuedChatMessage, "id" | "createdAt"> & Partial<Pick<QueuedChatMessage, "id" | "createdAt">>) {

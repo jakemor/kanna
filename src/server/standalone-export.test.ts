@@ -254,3 +254,33 @@ test("bundles sent files and preserves external attachment URLs", async () => {
   expect(bundle.messages[0].content[2].url).toBe("./attachments/visualization-abc.html")
   expect(await Bun.file(path.join(result.outputDir, "attachments/visualization-abc.html")).text()).toBe("<p>Visualization</p>")
 })
+
+test("a shared reply carries the copies of the files it showed, and never the files themselves", async () => {
+  const viewerDistDir = await createViewerDist()
+  const projectDir = await createTempDir("kanna-reply-export-")
+  const copy = path.join(projectDir, "attachment-1-out.png")
+  await writeFile(copy, "the copy")
+  await writeFile(path.join(projectDir, "out.png"), "the file")
+  const file = (name: string, stored: string) => ({ type: "attachment" as const, path: name, name, kind: "image" as const, mimeType: "image/png", size: 8, url: `/api/chats/chat-1/media/${stored}` })
+  const exportAs = async (attachmentMode: "bundle" | "metadata") => {
+    const result = await writeStandaloneTranscriptExport({
+      chatId: "chat-1", title: "Reply", localPath: projectDir, theme: "light", attachmentMode,
+      resolveMediaPath: (url) => (url === "/api/chats/chat-1/media/attachment-1-out.png" ? copy : null),
+      messages: [{ _id: "r", createdAt: 1, kind: "assistant_text", text: "![Out](out.png) ![Gone](gone.png)", files: [file("out.png", "attachment-1-out.png"), file("gone.png", "gone.png")] }],
+    }, {
+      viewerDistDir,
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } }),
+      sharePublicBaseUrl: "https://share.example.com", shareUploadBaseUrl: "https://upload.example.com/api/share", shareSlugSuffix: attachmentMode,
+    })
+    if (!result.ok) throw new Error(result.error)
+    return { result, files: (await Bun.file(result.transcriptJsonPath).json()).messages[0].files }
+  }
+
+  const bundled = await exportAs("bundle")
+  expect(bundled.files.map((entry: { path: string; url: string }) => [entry.path, entry.url])).toEqual([["out.png", "./attachments/attachment-1-out.png"]])
+  expect(await Bun.file(path.join(bundled.result.outputDir, "attachments/attachment-1-out.png")).text()).toBe("the copy")
+
+  const metadata = await exportAs("metadata")
+  expect(metadata.files).toEqual([])
+  expect(await Bun.file(path.join(metadata.result.outputDir, "attachments/attachment-1-out.png")).exists()).toBe(false)
+})

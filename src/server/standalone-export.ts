@@ -203,7 +203,30 @@ async function prepareStandaloneMessages(
   let bundledAttachmentCount = 0
   let attachmentsDirCreated = false
 
+  /** Bundles a file the transcript points at and gives its new address, or "" when it does not go. */
+  const bundleMedia = async (url: string) => {
+    totalAttachmentCount += 1
+    const sourcePath = args.attachmentMode === "metadata" ? null : args.resolveMediaPath(url)
+    if (!sourcePath || !(await args.pathExists(sourcePath))) return ""
+    if (!attachmentsDirCreated) {
+      await args.mkdir(args.attachmentsDir, { recursive: true })
+      attachmentsDirCreated = true
+    }
+    const exportedFileName = sanitizeFileNameSegment(path.basename(sourcePath))
+    await args.copyFile(sourcePath, path.join(args.attachmentsDir, exportedFileName))
+    bundledAttachmentCount += 1
+    return `./attachments/${exportedFileName}`
+  }
+
   for (const message of preparedMessages) {
+    // The copies only, never the path the reply names. One that does not go is
+    // dropped, and the viewer shows its name.
+    if (message.kind === "assistant_text" && message.files) {
+      for (const file of message.files) file.url = await bundleMedia(file.url)
+      message.files = message.files.filter((file) => file.url)
+      continue
+    }
+
     // Tool result images are files beside the transcript; bundle them like
     // attachments, or blank the URL so the viewer draws nothing rather than
     // a request against a server that is not there.
@@ -213,20 +236,7 @@ async function prepareStandaloneMessages(
           continue
         }
         if (/^https?:\/\//.test(block.url)) continue
-        totalAttachmentCount += 1
-        const sourcePath = args.attachmentMode === "metadata" ? null : args.resolveMediaPath(block.url)
-        if (!sourcePath || !(await args.pathExists(sourcePath))) {
-          block.url = ""
-          continue
-        }
-        if (!attachmentsDirCreated) {
-          await args.mkdir(args.attachmentsDir, { recursive: true })
-          attachmentsDirCreated = true
-        }
-        const exportedFileName = sanitizeFileNameSegment(path.basename(sourcePath))
-        await args.copyFile(sourcePath, path.join(args.attachmentsDir, exportedFileName))
-        bundledAttachmentCount += 1
-        block.url = `./attachments/${exportedFileName}`
+        block.url = await bundleMedia(block.url)
       }
       continue
     }

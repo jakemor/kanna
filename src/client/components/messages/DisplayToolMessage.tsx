@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { FileText, ArrowUpRight, Download } from "lucide-react"
 import { ChartTool } from "./ChartTool"
 import { viewerAttachmentFromDisplay } from "../../stores/viewerStore"
-import { activateAttachment, attachmentOpenAction } from "../viewer/attachmentActions"
+import { attachmentOpenAction, openAttachment } from "../viewer/attachmentActions"
 import { displayAttachments, type ChartToolPayload, type DisplayAttachment } from "../../../shared/display-tools"
 import type { ProcessedToolCall } from "./types"
 import { useToolPayload } from "./tool-payload-context"
@@ -27,17 +27,6 @@ export function DisplayToolMessage({ message }: { message: ProcessedToolCall }) 
 function errorText(result: unknown): string {
   if (Array.isArray(result)) return result.map(block => block?.text ?? "").join("\n") || "Could not display this result."
   return "Could not display this result."
-}
-
-/**
- * A plain click does what the file allows (`activateAttachment`): the viewer,
- * a new tab, or a download. A modified or middle click keeps the link's own
- * behavior, which is why these stay links rather than buttons.
- */
-function openAttachment(event: React.MouseEvent<HTMLAnchorElement>, attachment: DisplayAttachment) {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  event.preventDefault()
-  activateAttachment(viewerAttachmentFromDisplay(attachment))
 }
 
 export function AttachmentsCard({ attachments }: { attachments: DisplayAttachment[] }) {

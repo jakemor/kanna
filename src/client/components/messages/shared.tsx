@@ -40,7 +40,10 @@ import {
 } from "lucide-react"
 import { CopyButton } from "../ui/copy-button"
 import { cn } from "../../lib/utils"
+import { isDisplayUrl } from "../../../shared/display-tools"
+import { localPathFromHref, replyFileType, type ReplyFile } from "../../../shared/reply-files"
 import { parseLocalFileLink } from "../../lib/pathUtils"
+import { openAttachment } from "../viewer/attachmentActions"
 import { useTranscriptRenderOptions } from "./render-context"
 
 export type OpenLocalLinkTarget = {
@@ -51,6 +54,44 @@ export type OpenLocalLinkTarget = {
   clientY?: number
   trigger?: "click" | "contextmenu"
 }
+
+/** The copies of local files the reply being drawn shows or links to. See `reply-files.ts`. */
+export const ReplyFilesContext = createContext<ReplyFile[] | undefined>(undefined)
+
+function useReplyFile(href: string | undefined) {
+  const files = useContext(ReplyFilesContext)
+  const path = localPathFromHref(href)
+  return { path, file: path ? files?.find((file) => file.path === path) : undefined }
+}
+
+/** A local file there is no copy of: gone, or one Kanna would not take. Its name and path, in place of a broken image or a dead link. */
+function MissingFile({ path, children }: { path: string; children: ReactNode }) {
+  return (
+    <span className="text-muted-foreground">
+      {children}{children && " "}<span className="break-all font-mono text-xs">{path}</span>
+    </span>
+  )
+}
+
+function MarkdownImage({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
+  const { path, file } = useReplyFile(src)
+  const [broken, setBroken] = useState(false)
+  if (!path) return <img src={src} alt={alt} title={title} />
+  if (!file || broken) return <MissingFile path={path}>{alt}</MissingFile>
+  if (file.kind === "video") {
+    return <video src={file.url} controls preload="metadata" className="max-h-96 max-w-full rounded-[10px] border border-border" onError={() => setBroken(true)} aria-label={alt || file.name} />
+  }
+  return (
+    <a href={file.url} target="_blank" rel="noreferrer noopener" className={file.kind === "image" ? "inline-block max-w-full" : linkClassName} onClick={(event) => openAttachment(event, file)}>
+      {file.kind === "image"
+        ? <img src={file.url} alt={alt || file.name} title={title} className="m-0 block max-h-96 max-w-full rounded-[10px] shadow-md" onError={() => setBroken(true)} />
+        : alt || file.name}
+    </a>
+  )
+}
+
+const linkClassName = "transition-all underline decoration-2 text-logo decoration-logo/50 hover:text-logo/70"
+
 type OpenLocalLinkHandler = (target: OpenLocalLinkTarget) => void
 
 const defaultOpenLocalLink: OpenLocalLinkHandler = () => {}
@@ -362,6 +403,7 @@ export function createMarkdownComponents(options?: {
 }) {
   return {
     ...markdownComponents,
+    img: MarkdownImage,
     a: ({ children, href, onClick, ...props }: ComponentPropsWithoutRef<"a">) => {
       const contextOpenLocalLink = useContext(OpenLocalLinkContext)
       const onOpenLocalLink = options?.onOpenLocalLink ?? contextOpenLocalLink
@@ -372,8 +414,9 @@ export function createMarkdownComponents(options?: {
         : typeof window === "undefined" ? undefined : window.location.origin
       const chatLink = parseChatLink(href, chatOrigin)
       const chatActions = useChatReferenceActions()
+      const { path: localPath, file } = useReplyFile(href)
       if (chatLink) {
-        const className = "transition-all underline decoration-2 text-logo decoration-logo/50 hover:text-logo/70"
+        const className = linkClassName
         // Standalone exports have no Kanna router to resolve a chat against.
         if (renderOptions.localLinkMode === "text") return <span className={className}>{children}</span>
         const linkedChatId = chatIdFromChatPath(chatLink)
@@ -399,7 +442,14 @@ export function createMarkdownComponents(options?: {
           <a {...props} className={className} href={chatLink} onClick={handleClick} onAuxClick={openChat}>{children}</a>
         )
       }
-      const parsedLocalLink = parseLocalFileLink(href)
+      if (file) {
+        return <a href={file.url} target="_blank" rel="noreferrer noopener" className={linkClassName} onClick={(event) => openAttachment(event, file)}>{children}</a>
+      }
+      // An agent links to a file it has sent by the address the tool gave it. That is ours, not a path.
+      const parsedLocalLink = href && isDisplayUrl(href) && href.startsWith("/api/") ? null : parseLocalFileLink(href)
+      // A relative one would open a page of Kanna's that does not exist. An
+      // absolute one still opens on the machine.
+      if (localPath && !parsedLocalLink && replyFileType(localPath)) return <MissingFile path={localPath}>{children}</MissingFile>
 
       if (parsedLocalLink && renderOptions.localLinkMode === "text") {
         return (

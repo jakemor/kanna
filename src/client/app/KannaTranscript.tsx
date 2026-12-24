@@ -433,7 +433,7 @@ function sameMessage(left: HydratedTranscriptMessage, right: HydratedTranscriptM
     case "account_info":
       return right.kind === "account_info" && JSON.stringify(left.accountInfo) === JSON.stringify(right.accountInfo)
     case "assistant_text":
-      return right.kind === "assistant_text" && left.text === right.text
+      return right.kind === "assistant_text" && left.text === right.text && left.files?.length === right.files?.length
     case "tool":
       return right.kind === "tool"
         && left.toolKind === right.toolKind

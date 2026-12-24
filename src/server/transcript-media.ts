@@ -109,17 +109,22 @@ export async function externalizeEntryImages(
  * `copyTranscriptMedia`, so a fork survives its source being deleted.
  */
 export function retargetEntryMediaUrls(entry: TranscriptEntry, sourceChatId: string, chatId: string): TranscriptEntry {
-  if (entry.kind !== "tool_result" || !Array.isArray(entry.content)) return entry
   let changed = false
-  const content = entry.content.map((block) => {
+  const retarget = <T,>(block: T): T => {
     if (!block || typeof block !== "object") return block
     const url = (block as { url?: unknown }).url
     if (typeof url !== "string") return block
     const parsed = parseTranscriptMediaUrl(url)
     if (!parsed || parsed.chatId !== sourceChatId) return block
     changed = true
-    return { ...(block as object), url: buildTranscriptMediaUrl(chatId, parsed.name) }
-  })
+    return { ...block, url: buildTranscriptMediaUrl(chatId, parsed.name) }
+  }
+  if (entry.kind === "assistant_text" && entry.files) {
+    const files = entry.files.map(retarget)
+    return changed ? { ...entry, files } : entry
+  }
+  if (entry.kind !== "tool_result" || !Array.isArray(entry.content)) return entry
+  const content = entry.content.map(retarget)
   return changed ? { ...entry, content } : entry
 }
 

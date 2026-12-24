@@ -93,7 +93,9 @@ export function renderToolResultContent(content: unknown): string {
 function renderAttachmentLines(entry: Extract<TranscriptEntry, { kind: "user_prompt" }>) {
   if (!entry.attachments || entry.attachments.length === 0) return ""
   const lines = entry.attachments.map(
-    (attachment) => `[attached: ${attachment.displayName} (${attachment.relativePath || attachment.absolutePath})]`
+    (attachment) => attachment.kind === "secret"
+      ? `[attached secret: ${[attachment.secret?.key, attachment.secret?.description].filter(Boolean).join(", ")}]`
+      : `[attached: ${attachment.displayName} (${attachment.relativePath || attachment.absolutePath})]`
   )
   return `\n${lines.join("\n")}`
 }

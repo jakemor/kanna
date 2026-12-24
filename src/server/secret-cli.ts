@@ -25,6 +25,7 @@ import { SecretsService, resolveSecretsProject } from "./secrets"
 const USAGE = [
   `Usage: ${CLI_COMMAND} secret exec KEY [KEY...] -- <command> [args...]`,
   `       ${CLI_COMMAND} secret capture NAME [--replace] -- <command> [args...]`,
+  `       ${CLI_COMMAND} secret rename OLD NEW`,
   `       ${CLI_COMMAND} secret list [--json]`,
   "",
   "exec     Run <command> with the named secrets of this folder's Kanna project",
@@ -39,6 +40,8 @@ const USAGE = [
   `           ${CLI_COMMAND} secret capture DEPLOY_TOKEN -- sh -c 'create-token --json | jq -r .token'`,
   "         A name already saved is refused before the command runs;",
   "         --replace replaces it, as when rotating a credential you made.",
+  "rename   Name a secret the user attached to a message with a description,",
+  "         saved as ATTACHED_SECRET_... until then. Nothing is replaced.",
   "list     Name the secrets saved for this folder's Kanna project, and those",
   "         exec can use from the chat that sent this one its work.",
   "",
@@ -106,6 +109,26 @@ export async function runSecretCli(argv: string[], deps: SecretCliDeps): Promise
       for (const secret of secrets) deps.stdout(`${secret.key}\tsaved ${new Date(secret.savedAt).toISOString()}\n`)
       for (const entry of fromSender) deps.stdout(`${entry.key}\tfrom ${entry.from}\n`)
     }
+    return 0
+  }
+
+  if (action === "rename") {
+    const [from, to, ...extra] = rest
+    if (!from || !to || extra.length > 0) return fail(`rename takes the name it has and the name to give it\n${USAGE}`, 2)
+    const invalid = [from, to].find((key) => !isSecretKey(key))
+    if (invalid) return fail(`${JSON.stringify(invalid.slice(0, 64))} is not a secret name (A-Z, 0-9 and _, starting with a letter)`, 2)
+    // In a chat's shell the chat does it: the secret may be its sender's.
+    const asked = await deps.tool?.("rename_secret", { key: from, name: to })
+    if (asked?.isError) return fail(toolText(asked))
+    if (!asked) {
+      if (!project) return fail(`no Kanna secrets are saved for ${deps.cwd}. Run this from the project's folder.`)
+      try {
+        await deps.service.rename({ id: project.projectId, localPath: project.localPath }, from, to)
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : "could not rename the secret")
+      }
+    }
+    deps.stdout(`${from} is now ${to}. Use it with: ${CLI_COMMAND} secret exec ${to} -- <command>\n`)
     return 0
   }
 
@@ -182,6 +205,11 @@ export async function runSecretCli(argv: string[], deps: SecretCliDeps): Promise
       }
     }
     let missing = wanted.filter((key) => !(key in values))
+    // The transcript still says the name an attached secret had at first.
+    for (const key of project ? missing : []) {
+      const name = await deps.service.renamedTo(project!.projectId, key)
+      if (name) return fail(`${key} was renamed to ${name}. Use that name.`)
+    }
     let asked: string[] = []
     if (missing.length > 0) {
       // Then the chat that sent this one its work, and the chats above it.

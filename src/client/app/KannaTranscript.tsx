@@ -392,6 +392,7 @@ function sameAttachment(left: ChatAttachment, right: ChatAttachment) {
     && left.contentUrl === right.contentUrl
     && left.mimeType === right.mimeType
     && left.size === right.size
+    && left.secret?.lost === right.secret?.lost
 }
 
 export function sameAttachmentArray(left: ChatAttachment[] | undefined, right: ChatAttachment[] | undefined) {

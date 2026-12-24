@@ -534,7 +534,7 @@ export function createWsRouter({
    * the catalog put those pickers back on the static list after any write.
    */
   function withProviderCatalog(snapshot: AppSettingsSnapshot): AppSettingsSnapshot {
-    return { ...snapshot, availableProviders: [...SERVER_PROVIDERS] }
+    return { ...snapshot, availableProviders: [...SERVER_PROVIDERS], attachSecrets: true }
   }
 
   /**
@@ -2195,7 +2195,7 @@ export function createWsRouter({
           send(ws, { v: PROTOCOL_VERSION, type: "ack", id })
           return
         }
-        // The values in these two arrive once and stop at the secret store.
+        // The values in these, and in `secrets.stage`, arrive once and stop at the secret store.
         // Never log or echo the command; acks carry names only.
         case "secrets.submit": {
           const result = await agent.submitSecrets(command)
@@ -2212,6 +2212,18 @@ export function createWsRouter({
         case "secrets.delete": {
           await agent.secrets.delete(command.projectId, command.key)
           send(ws, { v: PROTOCOL_VERSION, type: "ack", id, result: await buildSecretsList(agent.secrets, store) })
+          return
+        }
+        case "secrets.stage": {
+          const projectId = command.chatId ? store.getChat(command.chatId)?.projectId : command.projectId
+          const { label, value, stagedId, replace } = command
+          const result = await agent.secrets.stage({ label, value, stagedId, replace, projectId: projectId ?? command.projectId })
+          send(ws, { v: PROTOCOL_VERSION, type: "ack", id, result })
+          return
+        }
+        case "secrets.unstage": {
+          await agent.secrets.unstage(command.stagedIds)
+          send(ws, { v: PROTOCOL_VERSION, type: "ack", id })
           return
         }
         case "secrets.list": {

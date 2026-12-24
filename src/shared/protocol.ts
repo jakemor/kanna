@@ -359,6 +359,18 @@ export type ClientCommand =
   | { type: "secrets.set"; projectId: string; key: string; value: string }
   /** Acks with `SecretsListResult`. */
   | { type: "secrets.delete"; projectId: string; key: string }
+  /**
+   * Holds a secret for a message still being written, and acks with
+   * `StageSecretResult`: the attachment to send with it, or that its name is
+   * taken. `label` is the form's "Name or description" (`parseSecretLabel`).
+   * With `stagedId` it changes one already held, and no `value` keeps the
+   * value it has. `chatId` or `projectId` says whose names it must not
+   * collide with; a new chat has only the second. Never put a value in
+   * `chat.send`: the attachment is a reference. See shared/secrets.ts.
+   */
+  | { type: "secrets.stage"; label: string; value?: string; stagedId?: string; replace?: boolean; chatId?: string; projectId?: string }
+  /** Drops held secrets whose chips were removed. One already sent is left alone. */
+  | { type: "secrets.unstage"; stagedIds: string[] }
   | {
       type: "message.enqueue"
       chatId: string

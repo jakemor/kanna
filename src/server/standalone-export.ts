@@ -235,9 +235,11 @@ async function prepareStandaloneMessages(
       continue
     }
 
-    totalAttachmentCount += message.attachments.length
+    // A secret has no file to bundle: its chip carries a name and nothing else.
+    const files = message.attachments.filter((attachment) => attachment.kind !== "secret")
+    totalAttachmentCount += files.length
 
-    for (const attachment of message.attachments) {
+    for (const attachment of files) {
       if (args.attachmentMode === "metadata") {
         rewriteAttachmentAsMetadata(attachment)
         continue

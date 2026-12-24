@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react"
-import { Eye, EyeOff, Loader2, Plus } from "lucide-react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react"
+import { Loader2, Plus } from "lucide-react"
 import { Link } from "react-router-dom"
 import { isSecretKey, type ProjectSecrets, type SecretSummary, type SecretsListResult } from "../../../shared/secrets"
 import { useAppDialog } from "../../components/ui/app-dialog"
+import { MaskedValueInput } from "../../components/ui/masked-value-input"
 import { SelectItem } from "../../components/ui/select"
 import { formatRelativeTime } from "../../lib/formatters"
 import { secretStorageDescription } from "../../lib/secret-storage"
@@ -57,67 +58,6 @@ export async function addSecret(
   draft: NewSecretDraft,
 ): Promise<SecretsListResult> {
   return await command({ type: "secrets.set", projectId: draft.projectId, key: draft.key, value: draft.value })
-}
-
-/** A value field: masked, with a show toggle, and nothing a password manager would offer to fill or keep. */
-function MaskedValueInput({
-  id,
-  label,
-  value,
-  disabled,
-  placeholder,
-  inputRef,
-  onChange,
-  onKeyDown,
-}: {
-  id: string
-  label: string
-  value: string
-  disabled: boolean
-  placeholder: string
-  inputRef?: Ref<HTMLInputElement>
-  onChange: (value: string) => void
-  onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void
-}) {
-  const [revealed, setRevealed] = useState(false)
-  return (
-    <div className="flex min-h-11 min-w-0 flex-1 items-center rounded-xl border border-border bg-background focus-within:border-foreground/30 focus-within:ring-2 focus-within:ring-ring/20">
-      <input
-        ref={inputRef}
-        id={id}
-        type={revealed ? "text" : "password"}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={onKeyDown}
-        disabled={disabled}
-        placeholder={placeholder}
-        aria-label={label}
-        autoComplete="new-password"
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-        data-1p-ignore=""
-        data-lpignore="true"
-        data-bwignore=""
-        className={cn(
-          "h-11 min-w-0 flex-1 bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-muted-foreground/60",
-          !revealed && value && "font-mono tracking-wider",
-        )}
-      />
-      <button
-        type="button"
-        onClick={() => setRevealed((current) => !current)}
-        // A toggle keeps one name; aria-pressed says whether it is on.
-        aria-label={`Show ${label}`}
-        aria-pressed={revealed}
-        aria-controls={id}
-        // Faint at rest, as on the request form's rows.
-        className="mr-1 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground/60 transition-[color,scale] duration-100 ease-out hover:text-foreground active:scale-[0.94] focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-      >
-        {revealed ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
-      </button>
-    </div>
-  )
 }
 
 function ReplaceField({
@@ -347,6 +287,7 @@ function SecretRow({
                 ) : "a deleted chat"}
               </>
             ) : " in Settings"}
+            {secret.description ? ` · ${secret.description}` : null}
           </div>
         </div>
         {replacing ? null : (

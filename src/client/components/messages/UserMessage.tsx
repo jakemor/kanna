@@ -2,7 +2,7 @@ import { useMemo, useRef } from "react"
 import type { ChatAttachment } from "../../../shared/types"
 import { stripSystemMessages } from "../../../shared/message-preview"
 import { CLAMP_LINES, ClampedMessageText, FOLD_SURFACE_ATTRIBUTE } from "./ClampedMessageText"
-import { AttachmentFileCard, AttachmentImageCard } from "./AttachmentCard"
+import { AttachmentFileCard, AttachmentImageCard, AttachmentSecretCard } from "./AttachmentCard"
 import { viewerAttachmentFromChat } from "../../stores/viewerStore"
 import { activateAttachment, attachmentOpenAction } from "../viewer/attachmentActions"
 import { useTranscriptRenderOptions } from "./render-context"
@@ -84,7 +84,9 @@ export function UserMessageAttachments({ attachments, align = "end" }: { attachm
       ) : null}
       {fileAttachments.length > 0 ? (
         <div className={cn("flex max-w-[85%] sm:max-w-[80%] flex-wrap", align === "end" ? "justify-end" : "justify-start", "gap-2")}>
-          {fileAttachments.map((attachment) => (
+          {fileAttachments.map((attachment) => attachment.kind === "secret" ? (
+            <AttachmentSecretCard key={attachment.id} attachment={attachment} />
+          ) : (
             <AttachmentFileCard
               key={attachment.id}
               attachment={attachment}

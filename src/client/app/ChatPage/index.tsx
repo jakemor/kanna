@@ -1429,6 +1429,7 @@ export function ChatPage() {
         onCancel={handleCancel}
         onEditModels={handleEditModels}
         onListSkills={handleListSkills}
+        socket={state.socket}
         oldestQueuedMessageId={state.queuedMessages[0]?.id ?? null}
         onSendQueuedNow={state.handleSteerQueuedMessage}
         remoteMachine={state.runtime?.remote?.machine}

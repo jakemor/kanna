@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { secretRequestHeading, secretRequestSummary } from "./secrets"
+import { parseSecretLabel, secretRequestHeading, secretRequestSummary } from "./secrets"
 
 describe("secretRequestHeading", () => {
   test("a title is the heading and the reason is the detail", () => {
@@ -37,5 +37,30 @@ describe("secretRequestSummary", () => {
     expect(secretRequestSummary({ title: "Stripe key", reason: "For the charges test." })).toBe("Stripe key. For the charges test.")
     expect(secretRequestSummary({ title: "Stripe key" })).toBe("Stripe key")
     expect(secretRequestSummary({ reason: "Deploy to Fly. Token only." })).toBe("Deploy to Fly. Token only.")
+  })
+})
+
+// `SecretLabelTests` in the iOS app has the same cases: keep the two alike.
+describe("parseSecretLabel", () => {
+  test("a _ makes it a name, put into the form a name takes", () => {
+    expect(parseSecretLabel("STRIPE_KEY")).toEqual({ kind: "name", key: "STRIPE_KEY", changed: false })
+    expect(parseSecretLabel(" STRIPE_KEY ")).toEqual({ kind: "name", key: "STRIPE_KEY", changed: false })
+    expect(parseSecretLabel("stripe_key")).toEqual({ kind: "name", key: "STRIPE_KEY", changed: true })
+    expect(parseSecretLabel("my stripe-live_key")).toEqual({ kind: "name", key: "MY_STRIPE_LIVE_KEY", changed: true })
+    expect(parseSecretLabel("_2FA_seed")).toEqual({ kind: "name", key: "FA_SEED", changed: true })
+    expect(parseSecretLabel("clé api_2")).toEqual({ kind: "name", key: "CL_API_2", changed: true })
+  })
+
+  test("without one it is a description, for the agent to name", () => {
+    expect(parseSecretLabel("OpenAI key  for staging\n")).toEqual({ kind: "description", description: "OpenAI key for staging" })
+    expect(parseSecretLabel("STRIPEKEY")).toEqual({ kind: "description", description: "STRIPEKEY" })
+  })
+
+  test("nothing usable is refused", () => {
+    expect(parseSecretLabel("  ").kind).toBe("invalid")
+    expect(parseSecretLabel("_").kind).toBe("invalid")
+    expect(parseSecretLabel("1_2").kind).toBe("invalid")
+    expect(parseSecretLabel("a".repeat(201)).kind).toBe("invalid")
+    expect(parseSecretLabel(`A_${"B".repeat(127)}`).kind).toBe("invalid")
   })
 })

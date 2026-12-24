@@ -38,6 +38,7 @@ import { LOG_PREFIX } from "../shared/branding"
 import { KannaToolRuntime, KannaToolEventFilter, type KannaToolHost } from "./kanna-tools"
 import type { KannaToolGateway } from "./kanna-tool-gateway"
 import { SecretsService } from "./secrets"
+import { buildAttachedSecretsNotice } from "./attached-secrets"
 import { SecretChain } from "./secret-chain"
 import type { ChatOrchestrator } from "./orchestrator"
 import { createClaudeKannaTools } from "./kanna-tool-adapters"
@@ -610,15 +611,17 @@ export function buildAttachmentHintText(attachments: ChatAttachment[]) {
 }
 
 export function buildPromptText(content: string, attachments: ChatAttachment[]) {
-  const attachmentHint = buildAttachmentHintText(attachments)
-  if (!attachmentHint) {
+  const attachmentHint = buildAttachmentHintText(attachments.filter((attachment) => attachment.kind !== "secret"))
+  const secretsNotice = buildAttachedSecretsNotice(attachments)
+  const hints = [attachmentHint, secretsNotice].filter((hint) => Boolean(hint))
+  if (hints.length === 0) {
     return content.trim()
   }
 
   const trimmed = content.trim()
   return [
-    trimmed || "Please inspect the attached files.",
-    attachmentHint,
+    trimmed || (attachmentHint ? "Please inspect the attached files." : "I attached secrets for you to use."),
+    ...hints,
   ].join("\n\n").trim()
 }
 
@@ -2701,6 +2704,7 @@ export class AgentCoordinator {
       : null
 
     if (args.appendUserPrompt) {
+      args = { ...args, attachments: await this.commitAttachedSecrets(project, args.chatId, args.attachments) }
       const userPromptEntry = timestamped(
         {
           kind: "user_prompt",
@@ -3006,6 +3010,9 @@ export class AgentCoordinator {
     if (!this.peer) throw new Error("This machine cannot reach the account's other machines.")
     const chat = this.store.requireChat(args.chatId)
     if (args.appendUserPrompt) {
+      const project = this.store.getProject(chat.projectId)
+      // Before the names are offered below: these are among them.
+      if (project) args = { ...args, attachments: await this.commitAttachedSecrets(project, args.chatId, args.attachments) }
       await this.store.appendMessage(args.chatId, timestamped({
         kind: "user_prompt",
         content: args.content,
@@ -3024,7 +3031,10 @@ export class AgentCoordinator {
       provider: args.provider,
       remote,
       title: chat.title,
-      content: args.content,
+      // Files stay behind (`PeerTurnArgs.content`), but a secret can be
+      // borrowed from there, so the worker's agent is told of it. In the
+      // text, since that is all the worker's `create_chat` takes.
+      content: [args.content, buildAttachedSecretsNotice(args.attachments, { remote: true })].filter(Boolean).join("\n\n"),
       sessionToken: chat.sessionToken,
       steered: args.steered,
       // Only a turn resumed after a restart starts without a prompt, and the
@@ -3197,6 +3207,11 @@ export class AgentCoordinator {
     if (chat.archivedAt) {
       await this.store.unarchiveChat(chatId)
     }
+    // Before the busy check and never between it and the turn. A message
+    // without secrets, nearly all of them, does not wait here at all.
+    if (command.attachments?.some((attachment) => attachment.kind === "secret")) {
+      command = { ...command, attachments: await this.checkAttachedSecrets(chatId, command.attachments) }
+    }
     // `isBusy`, not just a running turn: two sends can reach an idle chat
     // together (a report and a schedule, say), and the second must queue
     // behind the turn the first is still starting rather than start its own.
@@ -3246,8 +3261,9 @@ export class AgentCoordinator {
     command: Extract<ClientCommand, { type: "message.enqueue" }>,
     extras?: { source?: MessageSource; effort?: string },
   ) {
+    const attachments = await this.checkAttachedSecrets(command.chatId, command.attachments ?? [])
     if (!extras?.source) this.analytics.track("message_sent")
-    const queuedMessage = await this.enqueueMessage(command.chatId, command.content, command.attachments ?? [], {
+    const queuedMessage = await this.enqueueMessage(command.chatId, command.content, attachments, {
       provider: command.provider,
       model: command.model,
       modelOptions: command.modelOptions,
@@ -3314,6 +3330,33 @@ export class AgentCoordinator {
     }
 
     await this.store.removeQueuedMessage(command.chatId, command.queuedMessageId)
+    await this.unstageSecrets(queuedMessage.attachments)
+  }
+
+  /** Refuses a send whose attached secrets can't be saved, while the composer can still take it back. */
+  private async checkAttachedSecrets(chatId: string, attachments: ChatAttachment[]) {
+    if (!attachments.some((attachment) => attachment.kind === "secret")) return attachments
+    return this.secrets.checkStaged(this.store.requireChat(chatId).projectId, attachments)
+  }
+
+  /** Moves a starting turn's attached secrets into its project. See `SecretsService.commitStaged`. */
+  private async commitAttachedSecrets(project: { id: string; localPath: string }, chatId: string, attachments: ChatAttachment[]) {
+    if (!attachments.some((attachment) => attachment.kind === "secret")) return attachments
+    return this.secrets.commitStaged({ id: project.id, localPath: project.localPath }, attachments, chatId)
+  }
+
+  private async unstageSecrets(attachments: ChatAttachment[]) {
+    const ids = attachments.flatMap((attachment) => (attachment.kind === "secret" ? [attachment.id] : []))
+    if (ids.length > 0) await this.secrets.unstage(ids)
+  }
+
+  /** Forgets the values of drafts left unsent, but not those a queued message still waits to use. */
+  async sweepStagedSecrets() {
+    const inUse = new Set<string>()
+    for (const { attachments } of this.store.listQueuedMessages()) {
+      for (const attachment of attachments) if (attachment.kind === "secret") inUse.add(attachment.id)
+    }
+    return this.secrets.sweepStaged(inUse)
   }
 
   /**

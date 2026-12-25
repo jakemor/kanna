@@ -13,7 +13,6 @@ import {
 } from "../../../shared/types"
 import { Button } from "../ui/button"
 import { Textarea } from "../ui/textarea"
-import { ScrollArea } from "../ui/scroll-area"
 import { cn, generateUUID } from "../../lib/utils"
 import { useComposer } from "../../hooks/useComposer"
 import { useIsStandalone } from "../../hooks/useIsStandalone"
@@ -37,7 +36,11 @@ import { resolveModifiedEnter, shouldSteerSubmit } from "../../../shared/submit-
 import { SignInDialog } from "../auth/SignInDialog"
 import { ChatModePicker } from "./ChatPreferenceControls"
 import { ComposerHarnessMenu } from "./ComposerHarnessMenu"
-import { AttachmentFileCard, AttachmentImageCard } from "../messages/AttachmentCard"
+import { AttachmentFileCard, AttachmentImageCard, AttachmentSecretCard } from "../messages/AttachmentCard"
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover"
+import { ATTACHMENT_ID_ATTRIBUTE, AttachmentStrip } from "./AttachmentStrip"
+import { AddSecretDialog, AttachMenu } from "./AddSecret"
+import { unstageSecrets, type SecretSocket } from "../../lib/attach-secret"
 import { getChatViewer, useViewerStore, viewerAttachmentFromChat } from "../../stores/viewerStore"
 import { activateAttachment } from "../viewer/attachmentActions"
 import { overrideContextWindowMaxTokens, type ContextWindowSnapshot } from "../../lib/contextWindow"
@@ -243,6 +246,8 @@ interface Props {
   onEditModels?: () => void
   /** Enumerates the selected harness's invocable skills for the "/" menu. */
   onListSkills?: (provider: AgentProvider) => Promise<ChatSkillsSnapshot>
+  /** Where "Add secret" sends a value. Without it, or on a server that can't hold one, + only attaches files. */
+  socket?: SecretSocket
   /** Said in place of the project: whose composer this is, when the page has two. */
   placeholder?: string
   /**
@@ -300,6 +305,7 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
   previousPrompt = null,
   onEditModels,
   onListSkills,
+  socket,
   placeholder: placeholderOverride,
   secondary = false,
   draftKey,
@@ -355,6 +361,10 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const isStandalone = useIsStandalone()
   const [attachments, setAttachments] = useState<ComposerAttachment[]>(() => hydrateComposerAttachments(draftId ? getAttachmentDrafts(draftId) : []))
   const [uploadError, setUploadError] = useState<UploadErrorReport | null>(null)
+  const canAddSecret = useAppSettingsStore((store) => store.settings?.attachSecrets === true) && socket !== undefined
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false)
+  /** The Add secret form: null when closed, else the chip it edits or a new one. */
+  const [secretForm, setSecretForm] = useState<{ editing: ComposerAttachment | null } | null>(null)
   const uploadQueueRef = useRef<File[]>([])
   const activeUploadsRef = useRef(0)
   const attachmentsRef = useRef<ComposerAttachment[]>([])
@@ -622,6 +632,15 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
   // taken at its width would flip back the moment the text fit again.
   const [stackedByText, setStackedByText] = useState(false)
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const plusRef = useRef<HTMLButtonElement>(null)
+  /** How far the + menu opens from its button: clear of the whole composer. Over the card's text, it left bits of a line showing round it. */
+  const [attachMenuOffset, setAttachMenuOffset] = useState(8)
+  const handleAttachMenuOpenChange = (open: boolean) => {
+    const plus = plusRef.current?.getBoundingClientRect()
+    const surface = surfaceRef.current?.getBoundingClientRect()
+    if (open && plus && surface) setAttachMenuOffset(plus.top - surface.top + 8)
+    setAttachMenuOpen(open)
+  }
   const wrapMeasureRef = useRef<HTMLTextAreaElement>(null)
   /** How much of the surface's width is not the field, in the one-line shape. */
   const rowChromeRef = useRef(0)
@@ -737,11 +756,12 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return
     }
 
+    unstageSecrets(socket, attachmentsRef.current)
     clearAttachments()
     if (draftId) {
       clearAttachmentDrafts(draftId)
     }
-  }, [projectId, draftId, clearAttachments, clearAttachmentDrafts])
+  }, [projectId, draftId, clearAttachments, clearAttachmentDrafts, socket])
 
   useEffect(() => {
     attachmentsRef.current = attachments
@@ -905,7 +925,7 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
 
     if (willExceedAttachmentLimit({
-      currentAttachmentCount: attachmentsRef.current.length,
+      currentAttachmentCount: attachmentsRef.current.filter((attachment) => attachment.kind !== "secret").length,
       queuedAttachmentCount: uploadQueueRef.current.length,
       incomingAttachmentCount: files.length,
     })) {
@@ -1239,6 +1259,11 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
       if (removed) cleanupAttachmentPreview(removed)
       return current.filter((item) => item.id !== attachment.id)
     })
+    if (attachment.kind === "secret") {
+      removedAttachmentIdsRef.current.delete(attachment.id)
+      unstageSecrets(socket, [attachment])
+      return
+    }
     // Removed while it's open in the viewer: its URL is about to go away.
     const viewing = getChatViewer()?.item
     if (viewing?.kind === "attachment" && viewing.attachment.url === attachment.contentUrl) {
@@ -1278,7 +1303,37 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 className={cn(COMPOSER_FIELD, stacked ? "px-2.5 pt-1.5 pb-2" : ROW_FIELD_PADDING, className)}
               />
   )
-  const renderPlus = (sizeClassName: string, inert = false) => (
+  const renderPlus = (sizeClassName: string, inert = false) => canAddSecret ? (
+                <Popover open={attachMenuOpen} onOpenChange={handleAttachMenuOpenChange}>
+                  <PopoverTrigger asChild>
+                    <button
+                      ref={plusRef}
+                      type="button"
+                      aria-label="Add attachment"
+                      disabled={disabled || inert}
+                      style={{ gridArea: "plus" }}
+                      className={cn(
+                        "flex shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/50",
+                        sizeClassName,
+                        disabled && "pointer-events-none opacity-70",
+                        inert && "pointer-events-none opacity-40",
+                      )}
+                    >
+                      <Plus className="h-5 w-5" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent side="top" align="start" sideOffset={attachMenuOffset} aria-label="Add attachment" className="w-auto min-w-44 p-1">
+                    <AttachMenu
+                      onFiles={enqueueFiles}
+                      onAddSecret={() => {
+                        setAttachMenuOpen(false)
+                        setSecretForm({ editing: null })
+                      }}
+                      onDone={() => setAttachMenuOpen(false)}
+                    />
+                  </PopoverContent>
+                </Popover>
+  ) : (
 <label
                   aria-label="Add attachment"
                   style={{ gridArea: "plus" }}
@@ -1511,32 +1566,37 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
             </div>
           ) : null}
           {attachments.length > 0 ? (
-            <ScrollArea className="overflow-x-auto overflow-y-hidden whitespace-nowrap px-2 pb-2">
-              <div className="flex items-end gap-2 pt-2">
-                {orderedAttachments.map((attachment) => (
-                  <div
-                    key={attachment.id}
-                    className={cn("flex shrink-0 flex-col justify-end", attachment.status === "failed" && "text-destructive")}
-                  >
-                    {attachment.kind === "image" ? (
-                      <AttachmentImageCard
-                        attachment={attachment}
-                        previewUrl={attachment.previewUrl}
-                        size="composer"
-                        onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
-                        onRemove={() => removeAttachment(attachment)}
-                      />
-                    ) : (
-                      <AttachmentFileCard
-                        attachment={attachment}
-                        onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
-                        onRemove={() => removeAttachment(attachment)}
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </ScrollArea>
+            <AttachmentStrip ids={orderedAttachments.map((attachment) => attachment.id)}>
+              {orderedAttachments.map((attachment) => (
+                <div
+                  key={attachment.id}
+                  {...{ [ATTACHMENT_ID_ATTRIBUTE]: attachment.id }}
+                  className={cn("flex shrink-0 flex-col justify-end", attachment.status === "failed" && "text-destructive")}
+                >
+                  {attachment.kind === "image" ? (
+                    <AttachmentImageCard
+                      attachment={attachment}
+                      previewUrl={attachment.previewUrl}
+                      size="composer"
+                      onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
+                      onRemove={() => removeAttachment(attachment)}
+                    />
+                  ) : attachment.kind === "secret" ? (
+                    <AttachmentSecretCard
+                      attachment={attachment}
+                      onClick={canAddSecret ? () => setSecretForm({ editing: attachment }) : undefined}
+                      onRemove={() => removeAttachment(attachment)}
+                    />
+                  ) : (
+                    <AttachmentFileCard
+                      attachment={attachment}
+                      onClick={attachment.status === "uploaded" ? () => handleAttachmentPreview(attachment) : undefined}
+                      onRemove={() => removeAttachment(attachment)}
+                    />
+                  )}
+                </div>
+              ))}
+            </AttachmentStrip>
           ) : null}
 
           {recorder.errorMessage ? (
@@ -1687,6 +1747,22 @@ const ChatInputInner = forwardRef<ChatInputHandle, Props>(function ChatInput({
           event.target.value = ""
         }}
       />
+
+      {secretForm && socket ? (
+        <AddSecretDialog
+          socket={socket}
+          chatId={chatId}
+          projectId={projectId}
+          editing={secretForm.editing}
+          usedKeys={attachments.flatMap((attachment) => attachment.secret?.key && attachment.id !== secretForm.editing?.id ? [attachment.secret.key] : [])}
+          onAdded={(added) => setAttachments((current) => (
+            current.some((attachment) => attachment.id === added.id)
+              ? current.map((attachment) => attachment.id === added.id ? { ...added, status: "uploaded" } : attachment)
+              : [...current, { ...added, status: "uploaded" }]
+          ))}
+          onClose={() => setSecretForm(null)}
+        />
+      ) : null}
 
       <SignInDialog
         provider={pendingSignInProvider}

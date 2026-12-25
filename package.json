@@ -63,6 +63,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@fontsource-variable/bricolage-grotesque": "^5.2.10",
+    "@happy-dom/global-registrator": "^21.0.4",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@pierre/diffs": "^1.1.12",
     "@radix-ui/react-context-menu": "^2.2.16",

@@ -1,6 +1,6 @@
 import type { ReplyFile } from "./reply-files"
 import type { TerminalPreset } from "./terminal-presets"
-import type { RequestSecretsInput, RequestSecretsToolResult } from "./secrets"
+import type { AttachedSecret, RequestSecretsInput, RequestSecretsToolResult } from "./secrets"
 
 export type { TerminalPreset }
 export const STORE_VERSION = 2 as const
@@ -29,7 +29,8 @@ export type EditorPreset = "cursor" | "vscode" | "zed" | "xcode" | "windsurf" | 
 export const DEFAULT_OPENAI_SDK_MODEL = "gpt-5.4-mini"
 export const DEFAULT_OPENROUTER_SDK_MODEL = "moonshotai/kimi-k2.5:nitro"
 
-export type AttachmentKind = "image" | "file"
+/** `secret` is a reference to a secret the user attached: its name or description, never its value. */
+export type AttachmentKind = "image" | "file" | "secret"
 export type StandaloneTranscriptAttachmentMode = "metadata" | "bundle"
 export type StandaloneTranscriptTheme = "light" | "dark"
 
@@ -146,6 +147,8 @@ export interface ChatAttachment {
   contentUrl: string
   mimeType: string
   size: number
+  /** Only on a `secret`, whose paths and URL are empty: there is no file. */
+  secret?: AttachedSecret
 }
 
 export interface StandaloneTranscriptBundle {
@@ -1584,6 +1587,11 @@ export interface AppSettingsSnapshot {
    * like the full-screen home Terminal page.
    */
   devbox: boolean
+  /**
+   * Server-computed, never persisted: the server takes `secrets.stage`, so
+   * the composer can offer "Add Secret". Absent from older servers.
+   */
+  attachSecrets?: boolean
   /**
    * Server-computed, never persisted: the live provider catalog, the same
    * list chat snapshots carry. Pickers outside a chat (new-chat composer,

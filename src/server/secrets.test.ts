@@ -256,7 +256,7 @@ describe("tool descriptions", () => {
     expect(IMPORT_SECRET_TOOL.description).toContain("without seeing its value")
     expect(IMPORT_SECRET_TOOL.description).toContain("Nothing here is replaced")
     // The calls `kanna secret` makes are no model's tools.
-    expect(SECRET_TOOLS.map((tool) => tool.name)).toEqual(["request_secrets", "list_secrets", "import_secret"])
+    expect(SECRET_TOOLS.map((tool) => tool.name)).toEqual(["request_secrets", "list_secrets", "import_secret", "rename_secret"])
     expect(SECRET_CLI_TOOLS.map((tool) => tool.name)).toEqual(["borrow_secrets", "capture_secret"])
     expect(KANNA_TOOL_NAMES).not.toContain("borrow_secrets")
     expect(KANNA_TOOL_NAMES).not.toContain("capture_secret")

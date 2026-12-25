@@ -669,7 +669,7 @@ describe("ws-router", () => {
         id: "settings-read-1",
         // Acks carry the live provider catalog too: the client replaces its
         // snapshot with them.
-        result: { ...DEFAULT_APP_SETTINGS_SNAPSHOT, availableProviders: SERVER_PROVIDERS },
+        result: { ...DEFAULT_APP_SETTINGS_SNAPSHOT, availableProviders: SERVER_PROVIDERS, attachSecrets: true },
       },
       {
         v: PROTOCOL_VERSION,
@@ -677,7 +677,7 @@ describe("ws-router", () => {
         id: "settings-write-1",
         result: {
           ...DEFAULT_APP_SETTINGS_SNAPSHOT,
-          availableProviders: SERVER_PROVIDERS,
+          availableProviders: SERVER_PROVIDERS, attachSecrets: true,
           analyticsEnabled: false,
         },
       },
@@ -757,7 +757,7 @@ describe("ws-router", () => {
         snapshot: {
           type: "app-settings",
           // The live provider catalog rides along for pickers outside a chat.
-          data: { ...DEFAULT_APP_SETTINGS_SNAPSHOT, availableProviders: SERVER_PROVIDERS },
+          data: { ...DEFAULT_APP_SETTINGS_SNAPSHOT, availableProviders: SERVER_PROVIDERS, attachSecrets: true },
         },
       },
       {
@@ -768,7 +768,7 @@ describe("ws-router", () => {
           type: "app-settings",
           data: {
             ...DEFAULT_APP_SETTINGS_SNAPSHOT,
-            availableProviders: SERVER_PROVIDERS,
+            availableProviders: SERVER_PROVIDERS, attachSecrets: true,
             theme: "dark",
             terminal: {
               ...DEFAULT_APP_SETTINGS_SNAPSHOT.terminal,
@@ -783,7 +783,7 @@ describe("ws-router", () => {
         id: "settings-patch-1",
         result: {
           ...DEFAULT_APP_SETTINGS_SNAPSHOT,
-          availableProviders: SERVER_PROVIDERS,
+          availableProviders: SERVER_PROVIDERS, attachSecrets: true,
           theme: "dark",
           terminal: {
             ...DEFAULT_APP_SETTINGS_SNAPSHOT.terminal,

@@ -2,8 +2,8 @@
  * Secrets an agent asked the user for (`request_secrets`), stored in the
  * keychain of the machine running Kanna, one namespace per project.
  *
- * Values cross the wire once, client to server, in `secrets.submit` or
- * `secrets.set`, and nothing sends one back: the tool result, the transcript,
+ * Values cross the wire once, client to server, in `secrets.submit`,
+ * `secrets.set` or `secrets.stage` (one attached to a message), and nothing sends one back: the tool result, the transcript,
  * snapshots and `secrets.list` carry names only. An agent uses a value by name
  * through `kanna secret exec`, which puts it in a child process's environment.
  *
@@ -13,6 +13,8 @@
  * work to. Between two machines it travels encrypted to the receiving one
  * (`server/peer-secrets.ts`).
  */
+
+import type { ChatAttachment } from "./types"
 
 /** Environment-variable style, so a key is also the variable it becomes. */
 export const SECRET_KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/
@@ -106,6 +108,67 @@ export interface RequestSecretsToolResult {
   discarded?: boolean
 }
 
+/**
+ * A secret the user attached to a message, as the draft, the queue, the
+ * transcript and the prompt carry it (`ChatAttachment.secret`). The value is
+ * not here and never was: it went to the server alone, in `secrets.stage`,
+ * when the chip was added.
+ *
+ * Until the message's turn starts the value is held apart from the project's
+ * secrets (`SecretsService.stage`), so a chip that is removed, or a message
+ * that is never sent, changes nothing the project already has.
+ */
+export interface AttachedSecret {
+  /**
+   * Its name. Absent on one given a description, until its turn starts and
+   * it is saved under a temporary name (`TEMPORARY_SECRET_KEY`).
+   */
+  key?: string
+  /** What the user wrote, when it was not a name. The agent picks the name. */
+  description?: string
+  /** The user agreed to replace the project's secret of this name. */
+  replace?: boolean
+  /** The turn started and the value was gone, so nothing was saved. */
+  lost?: boolean
+}
+
+/** Most secrets one message can carry: as many as one `kanna secret exec` takes. */
+export const ATTACHED_SECRETS_MAX = SECRET_REQUEST_MAX_FIELDS
+
+export const SECRET_DESCRIPTION_MAX_LENGTH = 200
+
+/** The name a described secret is saved under until the agent names it. */
+export const TEMPORARY_SECRET_KEY = /^ATTACHED_SECRET_[A-Z0-9]{6}$/
+
+export type SecretLabel =
+  /** `changed` when the name is not letter for letter what was typed: the form shows it before adding. */
+  | { kind: "name"; key: string; changed: boolean }
+  | { kind: "description"; description: string }
+  | { kind: "invalid"; problem: string }
+
+/**
+ * What the form's "Name or description" means. A `_` makes it a name, put
+ * into the form a name takes; anything else is a description, and the agent
+ * names it. The iOS app has the same rule, tested with the same cases.
+ */
+export function parseSecretLabel(text: string): SecretLabel {
+  const label = text.trim().replace(/\s+/g, " ")
+  if (!label) return { kind: "invalid", problem: "Name or describe it" }
+  if (!label.includes("_")) {
+    if (label.length > SECRET_DESCRIPTION_MAX_LENGTH) return { kind: "invalid", problem: `Keep it under ${SECRET_DESCRIPTION_MAX_LENGTH} characters` }
+    return { kind: "description", description: label }
+  }
+  const key = label.toUpperCase().replace(/[^A-Z0-9_]+/g, "_").replace(/^[^A-Z]+/, "")
+  if (!key) return { kind: "invalid", problem: "A name needs a letter" }
+  if (key.length > SECRET_KEY_MAX_LENGTH) return { kind: "invalid", problem: `Keep it under ${SECRET_KEY_MAX_LENGTH} characters` }
+  return { kind: "name", key, changed: key !== label }
+}
+
+/** `secrets.stage`'s ack. `taken` held nothing: ask to replace, or for another name. */
+export type StageSecretResult =
+  | { status: "staged"; attachment: ChatAttachment }
+  | { status: "taken"; key: string }
+
 export type SecretBackendKind = "keychain" | "libsecret" | "file"
 
 export interface SecretSummary {
@@ -115,6 +178,8 @@ export interface SecretSummary {
   chatId?: string
   /** That chat's title, when it still exists. */
   chatTitle?: string
+  /** What the user wrote when they attached it without naming it. */
+  description?: string
 }
 
 export interface ProjectSecrets {

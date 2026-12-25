@@ -552,7 +552,14 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
         }
       })
   }
+  // Secrets held for drafts that were never sent (`SecretsService.stage`).
+  const runSweepStagedSecrets = () => {
+    void agent.sweepStagedSecrets().catch(() => {
+      console.warn(`${LOG_PREFIX} could not clear the secrets of abandoned drafts`)
+    })
+  }
   const runDeleteStaleChats = () => {
+    runSweepStagedSecrets()
     void router.deleteStaleChats()
       .then((deletedChatIds) => {
         if (deletedChatIds.length > 0) {
@@ -581,6 +588,7 @@ export async function startKannaServer(options: StartKannaServerOptions = {}) {
   // off. Not awaited — each resume starts a harness process, and boot should
   // not wait on them; chained onto the GC sweep so a chat about to be archived
   // or deleted for staleness isn't resumed on its way out.
+  runSweepStagedSecrets()
   void runStartupGc()
     .then(() => resumeInterruptedTurns({
       store,

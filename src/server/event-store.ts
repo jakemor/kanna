@@ -2602,6 +2602,11 @@ export class EventStore {
       : { ...entry })
   }
 
+  /** Every chat's queue. */
+  listQueuedMessages() {
+    return [...this.state.queuedMessagesByChatId.values()].flat()
+  }
+
   getQueuedMessages(chatId: string) {
     const entries = this.state.queuedMessagesByChatId.get(chatId) ?? []
     return entries.map((entry) => ({

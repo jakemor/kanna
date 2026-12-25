@@ -423,6 +423,7 @@ function ChatPreviewSession({ chatId, title, projectId: sidebarProjectId, projec
           onCancel={handleCancel}
           onEditModels={context.onEditModels}
           onListSkills={handleListSkills}
+          socket={socket}
           placeholder={`Message ${title}`}
           secondary
           oldestQueuedMessageId={session.queuedMessages[0]?.id ?? null}

@@ -39,6 +39,9 @@ export interface OptimisticProcessingState {
 }
 
 function serializeAttachmentSignature(attachment: ChatAttachment) {
+  // The server settles a secret's name as the turn starts, and it can differ
+  // from the chip's. The id cannot.
+  if (attachment.kind === "secret") return JSON.stringify({ id: attachment.id, kind: attachment.kind })
   return JSON.stringify({
     id: attachment.id,
     kind: attachment.kind,

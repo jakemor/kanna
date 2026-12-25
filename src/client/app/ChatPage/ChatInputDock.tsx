@@ -1,6 +1,7 @@
 import { memo, type RefObject } from "react"
 import { ChatInput, type ChatInputHandle } from "../../components/chat-ui/ChatInput"
 import type { ContextWindowSnapshot } from "../../lib/contextWindow"
+import type { SecretSocket } from "../../lib/attach-secret"
 import type { KannaState } from "../useKannaState"
 import type { AgentProvider, ChatSkillsSnapshot } from "../../../shared/types"
 
@@ -26,6 +27,8 @@ interface ChatInputDockProps {
   onCancel: (options?: { cascade?: boolean }) => void
   onEditModels: () => void
   onListSkills?: (provider: AgentProvider) => Promise<ChatSkillsSnapshot>
+  /** See `ChatInput`: what "Add secret" sends through. */
+  socket?: SecretSocket
   /** See `ChatInput`: the previewed chat's composer passes both. */
   placeholder?: string
   secondary?: boolean
@@ -64,6 +67,7 @@ export const ChatInputDock = memo(function ChatInputDock({
   onCancel,
   onEditModels,
   onListSkills,
+  socket,
   placeholder,
   secondary,
   oldestQueuedMessageId,
@@ -106,6 +110,7 @@ export const ChatInputDock = memo(function ChatInputDock({
             previousPrompt={previousPrompt}
             onEditModels={onEditModels}
             onListSkills={onListSkills}
+            socket={socket}
             placeholder={placeholder}
             secondary={secondary}
             oldestQueuedMessageId={oldestQueuedMessageId}

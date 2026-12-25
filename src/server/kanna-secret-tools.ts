@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { SECRET_KEY_MAX_LENGTH, SECRET_KEY_PATTERN, SECRET_REQUEST_MAX_FIELDS, SECRET_REQUEST_TITLE_MAX_LENGTH, type RequestSecretsInput } from "../shared/secrets"
+import { TEMPORARY_SECRET_KEY } from "../shared/secrets"
 import type { KannaToolDefinition } from "./kanna-tools"
 import type { ChatOrchestrator } from "./orchestrator"
 import { kannaCliCommand } from "./secrets"
@@ -12,6 +13,9 @@ import { kannaCliCommand } from "./secrets"
  *
  * The schema stays flat, without unions, as the chat tools' do: each harness
  * converts it its own way (see `kanna-tool-adapters.ts`).
+ *
+ * The user can also attach one to a message before being asked
+ * (`SecretsService.stage`); `rename_secret` names one they only described.
  *
  * A secret has two other ways in, neither through the user. An agent saves a
  * credential it made itself with `kanna secret capture` (`secret-cli.ts`),
@@ -117,7 +121,7 @@ export const LIST_SECRETS_TOOL: KannaToolDefinition = {
     const own = new Set(secrets.map((secret) => secret.key))
     const fromSender = ((await context.secretChain?.names(context.chatId)) ?? []).filter((name) => !own.has(name.key))
     const value = {
-      secrets: secrets.map(({ key, savedAt }) => ({ key, savedAt: new Date(savedAt).toISOString() })),
+      secrets: secrets.map(({ key, savedAt, description }) => ({ key, savedAt: new Date(savedAt).toISOString(), ...(description ? { description } : {}) })),
       ...(fromSender.length > 0 ? { fromSender } : {}),
       use: usage([...secrets.map((secret) => secret.key), ...fromSender.map((name) => name.key)].slice(0, 3)),
     }
@@ -135,7 +139,46 @@ export const IMPORT_SECRET_TOOL: KannaToolDefinition = {
   },
 }
 
-export const SECRET_TOOLS: readonly KannaToolDefinition[] = [REQUEST_SECRETS_TOOL, LIST_SECRETS_TOOL, IMPORT_SECRET_TOOL]
+const renameSecret = z.strictObject({
+  key: secretName("Its name now, such as ATTACHED_SECRET_7KQ2MX."),
+  name: secretName("The environment variable it should be, e.g. OPENAI_API_KEY. It must be free: nothing is replaced."),
+})
+
+/**
+ * A secret the user attached to a message with a description, not a name
+ * (`SecretsService.commitStaged`), named by the agent that never sees it.
+ *
+ * One attached to a chat that sent this one its work may be saved in another
+ * project, or on another machine, where this chat can't rename. It is copied
+ * into this chat's project under the name instead, which also keeps it past
+ * the turn it was lent for. Only a temporary name gets that: the rest of a
+ * sender's secrets are lent and never kept (`secret-chain.ts`).
+ */
+export const RENAME_SECRET_TOOL: KannaToolDefinition = {
+  name: "rename_secret",
+  description: "Name a secret the user attached to a message with a description instead of a name. It is saved under a temporary name, ATTACHED_SECRET_ and six characters, until you give it the environment variable's name that fits, without seeing its value. Then use it with `kanna secret exec`. Secrets that already have a name can't be renamed.",
+  schema: renameSecret,
+  execute: async (input, context) => {
+    if (!context.secrets || !context.projectId) throw new Error("Secrets aren't available in this session.")
+    const { key, name } = renameSecret.parse(input)
+    const project = { id: context.projectId, localPath: context.cwd }
+    const saved = await context.secrets.list(project.id)
+    let copied = false
+    if (!saved.some((secret) => secret.key === key) && TEMPORARY_SECRET_KEY.test(key) && context.secretChain) {
+      if (saved.some((secret) => secret.key === name)) throw new Error(`${name} is already saved for this project, and rename_secret replaces nothing. Pick another name.`)
+      const value = (await context.secretChain.borrow(context.chatId, [key])).values[key]
+      if (value !== undefined) {
+        await context.secrets.set(project, name, value, { chatId: context.chatId })
+        copied = true
+      }
+    }
+    if (!copied) await context.secrets.rename(project, key, name)
+    const result = { renamed: key, name, ...(copied ? { copied: true } : {}) }
+    return { content: [{ type: "text", text: JSON.stringify({ ...result, use: usage([name]) }) }], transcriptContent: result }
+  },
+}
+
+export const SECRET_TOOLS: readonly KannaToolDefinition[] = [REQUEST_SECRETS_TOOL, LIST_SECRETS_TOOL, IMPORT_SECRET_TOOL, RENAME_SECRET_TOOL]
 
 const borrowSecrets = z.strictObject({ keys: z.array(secretName("A secret's name.")).min(1).max(SECRET_REQUEST_MAX_FIELDS) })
 const captureSecret = z.strictObject({ key: secretName("The name to save under."), replace: z.boolean().optional() })

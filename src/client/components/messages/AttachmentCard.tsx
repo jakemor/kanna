@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   FileVideoCamera,
+  KeyRound,
   ReceiptText,
   ScrollText,
   X,
@@ -25,6 +26,10 @@ type BaseAttachmentCardProps = {
   onRemove?: () => void
   className?: string
 }
+
+const NAME_CLASS = "truncate text-[13px] font-medium text-foreground"
+/** Ends a card's name before its remove button, which sits over that corner. */
+const CLEAR_OF_REMOVE_CLASS = "mr-6"
 
 type AttachmentImageCardProps = BaseAttachmentCardProps & {
   size?: "transcript" | "composer"
@@ -112,13 +117,42 @@ export function AttachmentFileCard({
           <Icon className="size-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="max-w-[150px] truncate text-[13px] font-medium text-foreground">{attachment.displayName}</div>
+          <div className={cn(NAME_CLASS, onRemove && CLEAR_OF_REMOVE_CLASS)}>{attachment.displayName}</div>
           <div className="truncate text-[11px] text-muted-foreground">
             {attachment.mimeType} · {formatAttachmentSize(attachment.size)}
           </div>
         </div>
         {downloads ? <Download aria-label="Download" className="size-4 shrink-0 text-muted-foreground" /> : null}
       </button>
+      {onRemove ? <RemoveButton displayName={attachment.displayName} onRemove={onRemove} /> : null}
+    </div>
+  )
+}
+
+/**
+ * A secret, as a file card with a key. A name or a description is all there
+ * is to show: no client is ever sent the value.
+ */
+export function AttachmentSecretCard({ attachment, onClick, onRemove, className }: Omit<BaseAttachmentCardProps, "previewUrl">) {
+  const { key, description, replace, lost } = attachment.secret ?? {}
+  const note = lost ? "Secret, not saved" : replace ? "Replaces saved secret" : "Secret"
+  const body = (
+    <>
+      <div className="flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
+        <KeyRound className="size-5" aria-hidden />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className={cn(NAME_CLASS, onRemove && CLEAR_OF_REMOVE_CLASS, key && !description && "font-mono")} title={attachment.displayName}>{attachment.displayName}</div>
+        <div className={cn("truncate text-[11px] text-muted-foreground", lost && "text-destructive")}>{note}</div>
+      </div>
+    </>
+  )
+  const cardClass = "flex w-[200px] items-center gap-2 rounded-xl border border-border bg-muted dark:bg-card p-1 pr-3 text-left"
+  return (
+    <div className={cn("group relative", className)}>
+      {onClick
+        ? <button type="button" onClick={onClick} aria-label={`Edit ${attachment.displayName}`} className={cn(cardClass, "transition-colors hover:border-muted-foreground/50")}>{body}</button>
+        : <div className={cardClass}>{body}</div>}
       {onRemove ? <RemoveButton displayName={attachment.displayName} onRemove={onRemove} /> : null}
     </div>
   )

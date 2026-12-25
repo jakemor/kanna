@@ -1,5 +1,6 @@
 import { TurnFoldCache } from "./turn-folds"
 import type { PerformanceLog } from "./performance-log"
+import type { OomKill } from "./out-of-memory"
 import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { existsSync, readFileSync as readFileSyncImmediate } from "node:fs"
 import { homedir } from "node:os"
@@ -307,6 +308,7 @@ function getReplayEventPriority(event: StoreEvent) {
       return 6
     case "turn_cancelled":
     case "turn_resume_pending_set":
+    case "turn_oom_recorded":
       return 7
     case "turn_finished":
     case "turn_failed":
@@ -1088,6 +1090,17 @@ export class EventStore {
         } else {
           delete chat.resumePending
         }
+        if (event.pending && event.oom) {
+          chat.resumeOom = event.oom
+        } else {
+          delete chat.resumeOom
+        }
+        break
+      }
+      case "turn_oom_recorded": {
+        const chat = this.state.chatsById.get(event.chatId)
+        if (!chat) break
+        chat.lastOomAt = event.at
         break
       }
       case "session_token_set": {
@@ -2489,15 +2502,35 @@ export class EventStore {
    * it's bookkeeping about the process, not activity in the chat, and bumping
    * it would shuffle the sidebar on every boot.
    */
-  async setTurnResumePending(chatId: string, pending: boolean) {
+  async setTurnResumePending(chatId: string, pending: boolean, oom?: OomKill) {
     const chat = this.requireChat(chatId)
-    if (Boolean(chat.resumePending) === pending) return
+    if (Boolean(chat.resumePending) === pending && chat.resumeOom?.at === oom?.at) return
     const event: TurnEvent = {
       v: STORE_VERSION,
       type: "turn_resume_pending_set",
       timestamp: Date.now(),
       chatId,
       pending,
+      ...(pending && oom ? { oom } : {}),
+    }
+    await this.append(this.turnsLogPath, event)
+  }
+
+  /**
+   * Remember the out-of-memory kill a chat's turn is being resumed from, for
+   * the repeat guard (`ChatRecord.lastOomAt`). Written before the resume
+   * starts, like `resumePending` is cleared before it: a resume that dies
+   * the same way must find the first kill already on record.
+   */
+  async recordTurnOom(chatId: string, at: number) {
+    const chat = this.requireChat(chatId)
+    if (chat.lastOomAt === at) return
+    const event: TurnEvent = {
+      v: STORE_VERSION,
+      type: "turn_oom_recorded",
+      timestamp: Date.now(),
+      chatId,
+      at,
     }
     await this.append(this.turnsLogPath, event)
   }

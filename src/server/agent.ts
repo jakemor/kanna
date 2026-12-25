@@ -101,6 +101,15 @@ import { buildHandoffContext, buildHandoffMessageContent, type HandoffContext } 
 import { checkSessionArtifact, type SessionArtifactStatus } from "./session-artifacts"
 import { timestamped } from "./transcript"
 import {
+  isRepeatOom,
+  outOfMemoryRepeatError,
+  outOfMemoryResumeMessage,
+  outOfMemoryTranscriptNote,
+  OutOfMemoryWatch,
+  providerProcessLabel,
+  type OomKill,
+} from "./out-of-memory"
+import {
   findWorkflowOf,
   finishActivity,
   isDelegatedTask,
@@ -292,6 +301,10 @@ interface ActiveTurn {
   planExited?: boolean
   /** A peer turn: the work runs on another machine (`ChatRecord.remote`). See `cancel`. */
   remote?: true
+  /** `OutOfMemoryWatch.sample()` when the turn started, so a kill during it shows as a rise. */
+  oomBaseline?: number | null
+  /** Its process was OOM-killed and the turn is to be resumed once its stream has closed (`resumeAfterOom`). */
+  oomResume?: OomKill
 }
 
 interface ClaudeSessionHandle {
@@ -437,6 +450,8 @@ export interface AgentCoordinatorArgs {
     provider: AgentProvider,
     query: { cwd: string; sessionToken: string | null | undefined }
   ) => SessionArtifactStatus
+  /** Tells an out-of-memory kill from any other crash. Defaults to the real kernel counters; tests fake it. */
+  outOfMemory?: OutOfMemoryWatch
 }
 
 
@@ -1327,6 +1342,7 @@ export class AgentCoordinator {
   private readonly toolGateway: KannaToolGateway | null
   private readonly peer: Pick<PeerClient, "callPeer" | "self"> | null
   private readonly peerSockets: Pick<PeerSocketPool, "subscribe"> | undefined
+  private readonly outOfMemory: OutOfMemoryWatch
   private readonly peerPollMs: number | undefined
   private secretsService: SecretsService | null
   private reportBackgroundError: ((message: string) => void) | null = null
@@ -1427,6 +1443,8 @@ export class AgentCoordinator {
     this.peer = args.peer ?? null
     this.peerPollMs = args.peerPollMs
     this.peerSockets = args.peerSockets
+    this.outOfMemory = args.outOfMemory ?? new OutOfMemoryWatch()
+    this.outOfMemory.start()
   }
 
   /** Made on first use, so a coordinator that never sees a secret never touches a keychain. */
@@ -1540,6 +1558,7 @@ export class AgentCoordinator {
     this.drainingStreams.clear()
     this.codexManager.stopAll()
     this.piManager.dispose()
+    this.outOfMemory.stop()
   }
 
   getActiveStatuses() {
@@ -2913,6 +2932,7 @@ export class AgentCoordinator {
       hasFinalResult: false,
       cancelRequested: false,
       cancelRecorded: false,
+      oomBaseline: this.outOfMemory.sample(),
     }
     this.activeTurns.set(args.chatId, active)
     markToolsReady()
@@ -3424,10 +3444,15 @@ export class AgentCoordinator {
   async interruptForShutdown() {
     // These turns come back on the next boot, so none of them has settled.
     this.shuttingDown = true
+    // Read once, before the cancels: a shutdown systemd started because the
+    // machine ran out of memory (`OOMPolicy=stop`) resumes each turn with a
+    // note that says so, rather than a bare "carry on".
+    const oom = this.activeTurns.size > 0 ? this.outOfMemory.detectShutdownKill() : null
     for (const [chatId, active] of [...this.activeTurns.entries()]) {
       if (!active.pendingTool) {
         try {
-          await this.store.setTurnResumePending(chatId, true)
+          // Not a peer turn: its agent runs on the other machine, whose memory was fine.
+          await this.store.setTurnResumePending(chatId, true, oom && !active.remote ? oom : undefined)
         } catch {
           // Best effort — a chat we can't mark still gets cancelled cleanly.
         }
@@ -3447,9 +3472,14 @@ export class AgentCoordinator {
    * `startTurnForChat`'s own recovery notices and rebuilds the context from our
    * transcript first (`prepareSessionRestore`), which is exactly what's wanted.
    *
+   * With `oom` (`ChatRecord.resumeOom`), the shutdown came from the machine
+   * running out of memory. The transcript gets a note, and the agent is told
+   * to cut its memory use. A second kill soon after the one the chat was last
+   * resumed from fails the turn instead (`isRepeatOom`).
+   *
    * Returns whether a turn was actually started.
    */
-  async resumeInterruptedTurn(chatId: string) {
+  async resumeInterruptedTurn(chatId: string, oom?: OomKill) {
     const chat = this.store.getChat(chatId)
     if (!chat || chat.deletedAt) return false
     if (!chat.provider) return false
@@ -3474,11 +3504,23 @@ export class AgentCoordinator {
     const lastPrompt = this.store.getMessages(chatId).slice().reverse().find((entry) => entry.kind === "user_prompt")
     const lastSource = lastPrompt?.kind === "user_prompt" ? lastPrompt.source : undefined
     const source = lastSource && this.orchestration?.isAgentToAgent(chatId, lastSource) ? lastSource : undefined
+    if (oom) {
+      const previousAt = chat.lastOomAt
+      if (previousAt !== undefined && isRepeatOom(previousAt, oom.at)) {
+        await this.failTurnForOom(chatId, outOfMemoryRepeatError(oom, previousAt))
+        this.notifySettled(chatId)
+        return false
+      }
+      // Before the attempt, like `resumePending` is cleared before it: a
+      // resume that runs out of memory again must find this kill on record.
+      await this.store.recordTurnOom(chatId, oom.at)
+      await this.appendOomNote(chatId, outOfMemoryTranscriptNote(oom))
+    }
     await this.startTurnForChat({
       chatId,
       provider: chat.provider,
       ...(source ? { source } : {}),
-      content: RESUME_AFTER_RESTART_MESSAGE,
+      content: oom ? outOfMemoryResumeMessage(oom) : RESUME_AFTER_RESTART_MESSAGE,
       attachments: [],
       model: settings.model,
       effort: settings.effort,
@@ -3488,6 +3530,79 @@ export class AgentCoordinator {
       appendUserPrompt: false,
     })
     return true
+  }
+
+  /**
+   * Called where a turn ends in error. When the error was the turn's process
+   * dying to the out-of-memory killer, returns the note the transcript shows
+   * in place of the raw error, and the kill when the turn is to be resumed.
+   * A kill soon after the one the chat was last resumed from is not resumed:
+   * the note is then the error the turn fails with. Null for any other error.
+   */
+  private async checkOutOfMemory(active: ActiveTurn, error: string): Promise<{ note: string; resume: OomKill | null } | null> {
+    // A shutdown brings its turns back itself (`interruptForShutdown`), with
+    // its own check. A peer turn's agent runs on the other machine.
+    if (this.shuttingDown || active.cancelRequested || active.remote) return null
+    const kill = await this.outOfMemory.detectTurnKill({
+      message: error,
+      baseline: active.oomBaseline,
+      process: providerProcessLabel(active.provider),
+    })
+    if (!kill) return null
+    const previousAt = this.store.getChat(active.chatId)?.lastOomAt
+    if (previousAt !== undefined && isRepeatOom(previousAt, kill.at)) {
+      return { note: outOfMemoryRepeatError(kill, previousAt), resume: null }
+    }
+    // Before the resume starts. See `resumeInterruptedTurn`.
+    await this.store.recordTurnOom(active.chatId, kill.at)
+    return { note: outOfMemoryTranscriptNote(kill), resume: kill }
+  }
+
+  /**
+   * The note is an error result: the turn did end in an error, and that is the
+   * row the transcript already draws for one, on web and iOS alike.
+   */
+  private async appendOomNote(chatId: string, note: string) {
+    await this.store.appendMessage(chatId, timestamped({
+      kind: "result",
+      subtype: "error",
+      isError: true,
+      durationMs: 0,
+      result: note,
+    }))
+  }
+
+  private async failTurnForOom(chatId: string, error: string) {
+    await this.appendOomNote(chatId, error)
+    await this.store.recordTurnFailed(chatId, error)
+    this.emitStateChange(chatId)
+  }
+
+  /**
+   * Starts a turn whose process was OOM-killed again, once its stream has
+   * closed, with the same settings and sender. The prompt is wire-only, like
+   * a shutdown's resume: the transcript shows the note, then the turn going on.
+   */
+  private async resumeAfterOom(active: ActiveTurn, kill: OomKill) {
+    // The user may have sent something while the dead turn's stream closed.
+    if (this.shuttingDown || this.activeTurns.has(active.chatId)) return
+    try {
+      await this.startTurnForChat({
+        chatId: active.chatId,
+        provider: active.provider,
+        content: outOfMemoryResumeMessage(kill),
+        attachments: [],
+        model: active.model,
+        effort: active.effort,
+        serviceTier: active.serviceTier,
+        planMode: active.planMode && !active.planExited,
+        autoPlan: active.autoPlan,
+        appendUserPrompt: false,
+        ...(active.source ? { source: active.source } : {}),
+      })
+    } catch (error) {
+      await this.failTurnForOom(active.chatId, error instanceof Error ? error.message : String(error))
+    }
   }
 
   async forkChat(chatId: string, lineage?: { parentChatId?: string; createdByChatId?: string }, options?: { hidden?: boolean }) {
@@ -3582,6 +3697,7 @@ export class AgentCoordinator {
       hasFinalResult: false,
       cancelRequested: false,
       cancelRecorded: false,
+      oomBaseline: this.outOfMemory.sample(),
     }
     this.activeTurns.set(session.chatId, active)
     await this.store.recordTurnStarted(session.chatId, session.model)
@@ -3590,6 +3706,7 @@ export class AgentCoordinator {
 
   private async runClaudeSession(session: ClaudeSessionState) {
     const customToolEvents = new KannaToolEventFilter()
+    let oomResume: { active: ActiveTurn; kill: OomKill } | null = null
     try {
       for await (const event of session.session.stream) {
         if (this.claudeSessions.get(session.chatId) === session) this.touchIdleClose(session.chatId)
@@ -3707,6 +3824,10 @@ export class AgentCoordinator {
       const active = this.activeTurns.get(session.chatId)
       if (active?.claudeSessionId === session.id && !active.cancelRequested) {
         const message = error instanceof Error ? error.message : String(error)
+        // The SDK reports the CLI's death as "terminated by signal SIGKILL".
+        const oom = await this.checkOutOfMemory(active, message)
+        if (oom?.resume) oomResume = { active, kill: oom.resume }
+        const result = oom?.note ?? message
         await this.store.appendMessage(
           session.chatId,
           timestamped({
@@ -3714,10 +3835,10 @@ export class AgentCoordinator {
             subtype: "error",
             isError: true,
             durationMs: 0,
-            result: message,
+            result,
           })
         )
-        await this.store.recordTurnFailed(session.chatId, message)
+        await this.store.recordTurnFailed(session.chatId, result)
       }
     } finally {
       // Only evict if this session is still the chat's current one — a restart
@@ -3749,6 +3870,10 @@ export class AgentCoordinator {
       }
       session.session.close()
       session.onStreamEnd?.()
+      // Here, once the dead session is gone, so the resume starts a new `claude`
+      // rather than writing to the dead one; and before settling, so a parent
+      // hears of the resumed turn's end, not this one's.
+      if (oomResume) await this.resumeAfterOom(oomResume.active, oomResume.kill)
       this.emitStateChange(session.chatId)
       // An idle close ends a chat that had already settled; telling the
       // orchestrator again would read as a new turn's end.
@@ -3801,17 +3926,27 @@ export class AgentCoordinator {
         }
 
         if (!event.entry || customToolEvents.skip(event.entry)) continue
-        await this.store.appendMessage(active.chatId, event.entry)
-        this.trackSubagentFromEntry(active.chatId, active.provider, event.entry)
+        let entry = event.entry
+        // Cursor, Grok and Codex report their process's death as an error
+        // result in the stream rather than by throwing.
+        if (entry.kind === "result" && entry.isError) {
+          const oom = await this.checkOutOfMemory(active, entry.result)
+          if (oom) {
+            entry = { ...entry, result: oom.note }
+            if (oom.resume) active.oomResume = oom.resume
+          }
+        }
+        await this.store.appendMessage(active.chatId, entry)
+        this.trackSubagentFromEntry(active.chatId, active.provider, entry)
 
-        if (event.entry.kind === "system_init") {
+        if (entry.kind === "system_init") {
           active.status = active.pendingTool ? "waiting_for_user" : "running"
         }
 
-        if (event.entry.kind === "result") {
+        if (entry.kind === "result") {
           active.hasFinalResult = true
-          if (event.entry.isError) {
-            await this.store.recordTurnFailed(active.chatId, event.entry.result || "Turn failed")
+          if (entry.isError) {
+            await this.store.recordTurnFailed(active.chatId, entry.result || "Turn failed")
           } else if (!active.cancelRequested) {
             await this.store.recordTurnFinished(active.chatId)
           }
@@ -3830,6 +3965,9 @@ export class AgentCoordinator {
     } catch (error) {
       if (!active.cancelRequested) {
         const message = error instanceof Error ? error.message : String(error)
+        const oom = await this.checkOutOfMemory(active, message)
+        if (oom?.resume) active.oomResume = oom.resume
+        const result = oom?.note ?? message
         await this.store.appendMessage(
           active.chatId,
           timestamped({
@@ -3837,10 +3975,10 @@ export class AgentCoordinator {
             subtype: "error",
             isError: true,
             durationMs: 0,
-            result: message,
+            result,
           })
         )
-        await this.store.recordTurnFailed(active.chatId, message)
+        await this.store.recordTurnFailed(active.chatId, result)
       }
     } finally {
       if (active.cancelRequested && !active.cancelRecorded) {
@@ -3866,7 +4004,10 @@ export class AgentCoordinator {
       }
       this.emitStateChange(active.chatId)
 
-      if (active.postToolFollowUp && !active.cancelRequested) {
+      if (active.oomResume && !active.cancelRequested) {
+        // Ahead of the queue: the queued message comes after the resumed turn.
+        await this.resumeAfterOom(active, active.oomResume)
+      } else if (active.postToolFollowUp && !active.cancelRequested) {
         try {
           await this.startTurnForChat({
             chatId: active.chatId,

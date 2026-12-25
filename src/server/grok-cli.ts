@@ -11,6 +11,7 @@ import { normalizeToolCall } from "../shared/tools"
 import type { HarnessEvent, HarnessToolRequest, HarnessTurn } from "./harness-types"
 import { AsyncQueue } from "./async-queue"
 import { timestamped } from "./transcript"
+import { describeProcessExit } from "./out-of-memory"
 
 /**
  * Adapter for the Grok Build CLI (`grok` binary).
@@ -46,7 +47,7 @@ export interface GrokChildProcess {
   readonly stdout: Readable | null
   readonly stderr: Readable | null
   kill(signal?: NodeJS.Signals): boolean
-  once(event: "close", listener: (code: number | null) => void): unknown
+  once(event: "close", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): unknown
   once(event: "error", listener: (err: Error) => void): unknown
 }
 
@@ -847,7 +848,7 @@ export class GrokCliManager {
       void rm(promptDir, { recursive: true, force: true }).catch(() => undefined)
     }
 
-    const finalize = (code: number | null) => {
+    const finalize = (code: number | null, signal: NodeJS.Signals | null = null) => {
       if (finished) return
       finished = true
       cleanupPrompt()
@@ -867,7 +868,8 @@ export class GrokCliManager {
       }
       if (heldResult) queue.push(heldResult)
       if (!sawResult) {
-        const detail = stderr.trim() || `grok exited with code ${code ?? "unknown"}`
+        // A signal leads, so an out-of-memory kill reads as one (`isKilledBySigkill`).
+        const detail = describeProcessExit("grok", code, signal, stderr)
         queue.push({
           type: "transcript",
           entry: timestamped({
@@ -899,7 +901,7 @@ export class GrokCliManager {
       stderr += `\n${err.message}`
       finalize(null)
     })
-    child.once("close", (code) => finalize(code))
+    child.once("close", (code, signal) => finalize(code, signal ?? null))
     child.stdin?.end()
 
     return {

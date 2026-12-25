@@ -1,4 +1,5 @@
 import type { AgentProvider, ChatNextRun, ChatSchedule, ProjectSummary, QueuedChatMessage, TranscriptEntry } from "../shared/types"
+import type { OomKill } from "./out-of-memory"
 
 export interface ProjectRecord extends ProjectSummary {
   sidebarTitle?: string
@@ -148,6 +149,19 @@ export interface ChatRecord {
    * by an old `kill -9` resume out of nowhere on upgrade.
    */
   resumePending?: boolean
+  /**
+   * Set with `resumePending` when the shutdown came from the machine running
+   * out of memory (`OutOfMemoryWatch.detectShutdownKill`), so the resume tells
+   * the agent instead of only saying "carry on". Cleared with it.
+   */
+  resumeOom?: OomKill
+  /**
+   * The out-of-memory kill this chat's turn was last resumed from
+   * (`OomKill.at`). Another kill soon after fails the turn instead of
+   * resuming it again (`isRepeatOom`). Persisted, so the guard holds across
+   * the restarts an OOM causes.
+   */
+  lastOomAt?: number
   /**
    * Files this chat has changed, unioned across its turns and measured by
    * diffing worktree snapshots at each turn boundary (see `TurnFileTracker`).
@@ -583,6 +597,16 @@ export type TurnEvent =
       timestamp: number
       chatId: string
       pending: boolean
+      /** Absent in logs from before it existed. See `ChatRecord.resumeOom`. */
+      oom?: OomKill
+    }
+  | {
+      v: 2
+      type: "turn_oom_recorded"
+      timestamp: number
+      chatId: string
+      /** `OomKill.at`. See `ChatRecord.lastOomAt`. */
+      at: number
     }
   | {
       v: 2

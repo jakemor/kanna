@@ -97,7 +97,7 @@ describe("refusals", () => {
 
   test("a tool outside the ones served, another method, or another path under the prefix is not found", async () => {
     const machine = await worker()
-    for (const tool of ["fork_chat", "update_chat", "set_schedule", "request_secrets", "GET_CONTEXT", "get_context/extra", ""]) {
+    for (const tool of ["update_chat", "set_schedule", "request_secrets", "GET_CONTEXT", "get_context/extra", ""]) {
       await expectNotFound(call(machine, tool))
     }
     await expectNotFound(call(machine, "get_context", {}, { method: "GET" }))
@@ -475,6 +475,32 @@ describe("a writing call that arrives twice", () => {
     expect(rebooted.prompts(first.chatId)).toHaveLength(1)
     expect(rebooted.codex.turnsFor(first.chatId)).toEqual([])
     expect(rebooted.entries(peerLinkChatId(CALLER, 0)).filter((entry) => entry.kind === "tool_call")).toHaveLength(1)
+  })
+
+  test("fork_chat repeated, at once or after a restart, finds the one copy it made", async () => {
+    const plane = fakeControlPlane()
+    const machine = await workerOn(plane)
+    const own = await machine.userChat()
+    await machine.store.setSessionToken(own, "thread-1")
+    machine.codex.finish(own, "done")
+    await until(() => machine.orchestrator.readChat({ chatId: own }).chat.status === "completed", "the source settling")
+    // What the caller may not choose is dropped, not obeyed.
+    const input = { chatId: own, title: "Copy", subchat: true, showInSidebar: false, message: "run this", peerCallKey: KEY }
+    const [first, second] = await Promise.all([ok(call(machine, "fork_chat", input)), ok(call(machine, "fork_chat", input))])
+    const chatId = peerKeyedId("fork", CALLER, KEY)
+    expect(first).toMatchObject({
+      chatId, title: "Copy", status: "idle", createdByChatId: peerLinkChatId(CALLER, 0),
+      copiedEntries: machine.entries(own).length, appUrl: `https://studio.kanna.sh/chat/${chatId}`,
+    })
+    for (const field of ["parentChatId", "hidden"]) expect(first).not.toHaveProperty(field)
+    expect(second).toEqual(first)
+
+    const rebooted = await restart(plane, machine)
+    expect(await ok(call(rebooted, "fork_chat", input))).toMatchObject({ chatId, title: "Copy", copiedEntries: machine.entries(own).length })
+    expect(started(rebooted).map((chat) => chat.id)).toEqual([chatId])
+    expect(rebooted.codex.turnsFor(chatId)).toEqual([])
+    const audit = rebooted.entries(peerLinkChatId(CALLER, 0)).filter((entry) => entry.kind === "tool_call")
+    expect(audit).toHaveLength(1)
   })
 
   test("a chat made just before a crash, with its message never sent, gets the message from the repeat", async () => {

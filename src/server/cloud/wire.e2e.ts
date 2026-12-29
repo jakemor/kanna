@@ -800,7 +800,11 @@ describe.if(missing.length === 0)("kanna ↔ kanna-site wire e2e (named tunnels)
     // A machine that is not on the account, and a tool that is not served.
     expect((await forward(identity, "no-such-machine", "get_context")).status).toBe(404)
     expect((await forward(identity, SUBDOMAIN, "get_context")).status).toBe(404)
-    expect((await forward(identity, DEVBOX_SUBDOMAIN, "fork_chat")).status).toBe(404)
+    expect((await forward(identity, DEVBOX_SUBDOMAIN, "update_chat")).status).toBe(404)
+    // A tool newer than kanna.sh's own code passes too, and its refusal comes
+    // back whole: a 400, where a machine without it answers 404.
+    const noFork = await peer.callPeer(DEVBOX_SUBDOMAIN, "fork_chat", { chatId: "no-such-chat", title: "x" }).catch((error) => error)
+    expect(noFork).toMatchObject({ final: true, status: 400, message: `${DEVBOX_SUBDOMAIN} has no chat no-such-chat.` })
   }, 30_000)
 
   /**

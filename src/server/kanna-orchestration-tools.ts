@@ -100,6 +100,7 @@ const createChat = z.strictObject({
 
 const forkChat = z.strictObject({
   chatId: z.string().optional().describe("The chat to copy. Defaults to this one, copied as of its last finished turn."),
+  machine: z.string().optional().describe("Only for a chat list_chats or read_chat found with machine: the same name, and chatId is then that machine's id for the chat. A chat you started on another machine needs only its chatId here."),
   message: z.string().optional().describe("A first message for the copy. Without one it sits idle."),
   title: requiredTitle("fork_chat needs a title: a fork does new work, and is named for it.").describe("Required: a short title for the new work the fork does, not the original's. A fork is how a chat's context is reused for new work, so it is named for that work."),
   subchat: z.boolean().optional().describe("Whether the copy reports back to this chat. Defaults to true when a message is given."),
@@ -227,11 +228,11 @@ export const ORCHESTRATION_TOOLS: readonly KannaToolDefinition[] = [
   },
   {
     name: "fork_chat",
-    description: "Copy a chat, conversation included, into a new chat that continues separately. The default way to take on new work that needs an existing chat's context: the fork does the new work, under a title for it (required), and the original stays one timeline, untouched.",
+    description: "Copy a chat, conversation included, into a new chat that continues separately. The default way to take on new work that needs an existing chat's context: the fork does the new work, under a title for it (required), and the original stays one timeline, untouched. A chat on another machine is copied there, and the copy runs there as a sub-chat of this one.",
     schema: forkChat,
     async execute(input, context) {
-      const { chatId, message, title, subchat, showInSidebar, delegator, ...run } = forkChat.parse(input)
-      return reply(await orchestration(context).forkChat(context.chatId, { chatId, message, title, subchat, showInSidebar, delegator, ...(run as Run) }))
+      const { chatId, machine, message, title, subchat, showInSidebar, delegator, ...run } = forkChat.parse(input)
+      return reply(await orchestration(context).forkChat(context.chatId, { chatId, machine, message, title, subchat, showInSidebar, delegator, ...(run as Run) }))
     },
   },
   {

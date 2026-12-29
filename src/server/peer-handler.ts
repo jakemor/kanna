@@ -11,13 +11,13 @@
  * request, the raw tunnel. None may learn the path exists.
  *
  * The caller acts as a link chat, named for the caller, made on its first
- * `create_chat`. The chats it starts are created by the link chat, which
- * gives three things for free: the caller can reach only chats it started
+ * `create_chat` or `fork_chat`. The chats it starts are created by the link
+ * chat, which gives three things for free: it can write only to those
  * (`createdByChatId`), the depth limit counts them under one root
  * (`ChatOrchestrator.checkDepth`), and their turns are an agent's, so
  * they are refused every prompt for the user (`requestToolInput`). The link
- * chat's transcript is the audit log: one row per chat started, messaged or
- * stopped.
+ * chat's transcript is the audit log: one row per chat started, forked,
+ * messaged or stopped.
  *
  * A call that starts a chat or sends a message can arrive twice: the caller
  * retries when no answer reached it, and the first try may have landed. Each
@@ -40,6 +40,7 @@ import type { ChatChange, ChatCommands } from "./chat-commands"
 import type { CloudRequestClass } from "./cloud/guard"
 import type { CloudIdentity } from "./cloud/identity"
 import type { EventStore } from "./event-store"
+import type { ChatRecord } from "./events"
 import { listChats as LIST_CHATS, ORCHESTRATION_TOOLS, readChat as READ_CHAT } from "./kanna-orchestration-tools"
 import { KannaToolRuntime, type KannaToolDefinition } from "./kanna-tools"
 import type { ChatOrchestrator } from "./orchestrator"
@@ -66,7 +67,7 @@ const MAX_BODY_BYTES = 1024 * 1024
  */
 const READ_TOOLS = ["get_context", "list_chats", "read_chat"] as const
 type ReadTool = typeof READ_TOOLS[number]
-const WRITE_TOOLS = ["create_chat", "send_message", "cancel_chat"] as const
+const WRITE_TOOLS = ["create_chat", "fork_chat", "send_message", "cancel_chat"] as const
 type WriteTool = typeof WRITE_TOOLS[number]
 /** Served here and nowhere else: no agent on this machine has them. `list_secrets` shares a chat tool's name and nothing more. */
 const SECRET_TOOLS = ["offer_secrets", "lend_secrets", "get_secret", "list_secrets"]
@@ -127,9 +128,10 @@ export function peerLinkChatId(caller: string, generation: number) {
 /**
  * An id fixed by a caller's call key, so a repeat of the call names the same
  * thing the first try did, in any process: the chat a `create_chat` makes
- * (`chat`), and the audit rows of a `send_message` (`call`, `result`).
+ * (`chat`) or a `fork_chat` does (`fork`), and the audit rows of a
+ * `send_message` (`call`, `result`).
  */
-export function peerKeyedId(use: "chat" | "call" | "result", caller: string, key: string) {
+export function peerKeyedId(use: "chat" | "fork" | "call" | "result", caller: string, key: string) {
   return uuidFrom(`peer-${use}:${caller}:${key}`)
 }
 
@@ -381,6 +383,54 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
   }
 
   /**
+   * `fork_chat`: a copy of any chat here, which the caller then owns as if it
+   * had created it. The source is only read. The caller sends no message with
+   * it: it needs the copy's id first, and messages it with `send_message`.
+   *
+   * Every refusal is a 400 that says why. A 404 is left to mean one thing, a
+   * machine from before this tool, which is how the caller tells the two apart
+   * (`ChatOrchestrator.callFork`).
+   */
+  async function forkChat(caller: string, input: Record<string, unknown>, key: string | null, source: ChatRecord, machine: string, appOrigin: string): Promise<Answer> {
+    if (linkChatMachine(source)) return { status: 400, body: { error: `Chat ${source.id} is ${machine}'s record of another machine's calls, not a conversation to fork.` } }
+    const actorChatId = await ensureLinkChat(caller, source.projectId)
+    const extra = (result: Record<string, unknown>) => ({
+      appUrl: `${appOrigin}/chat/${String(result.chatId)}`,
+      // Where the copied history ends. The caller reads on from here, so the
+      // source's old replies are not taken for the fork's first one.
+      copiedEntries: store.getChat(String(result.chatId))?.forkedEntryCount ?? 0,
+    })
+    const chatId = key ? peerKeyedId("fork", caller, key) : undefined
+    // As in `createChat`: a repeat after a restart finds what the first try made.
+    if (chatId && (store.state.chatsById.has(chatId) || existsSync(store.getTranscriptPath(chatId)))) {
+      const chat = store.getChat(chatId)
+      if (!chat?.hasMessages || chat.createdByChatId !== actorChatId) {
+        return { status: 409, body: { error: `${machine} restarted while the chat was being copied. Fork it again.` } }
+      }
+      const summary = orchestrator.readChat({ chatId, limit: 1 }).chat as unknown as Record<string, unknown>
+      return { status: 200, body: { ...summary, ...extra(summary) } }
+    }
+    return runTool({
+      name: "fork_chat",
+      input: {
+        chatId: source.id,
+        title: input.title,
+        ...(input.delegator !== undefined ? { delegator: input.delegator } : {}),
+        // As in `createChat`: nothing here would hear its report.
+        subchat: false,
+      },
+      actorChatId,
+      extra,
+      // The id is added as in `createChat`.
+      orchestration: Object.assign(Object.create(orchestrator) as ChatOrchestrator, {
+        forkChat: (actor: string, fields: Parameters<ChatOrchestrator["forkChat"]>[1]) => (
+          orchestrator.forkChat(actor, { ...fields, ...(chatId ? { newChatId: chatId } : {}) })
+        ),
+      }),
+    })
+  }
+
+  /**
    * `send_message`, once per key across restarts. Nothing about a message is
    * fixed by its key the way a chat's id is, so the record is the audit rows:
    * their ids come from the key, and a repeat reads them back.
@@ -546,13 +596,14 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
       return json(orchestrator.listChats(filters))
     }
 
-    // Every other tool names a chat. Any chat can be read; only one this
-    // caller started is its to write to, or to trade secrets for.
+    // Every other tool names a chat. Any chat can be read, and so copied;
+    // only one this caller started is its to write to, or to trade secrets for.
     const actorChatId = linkChatId(caller)
     const target = typeof input.chatId === "string" ? store.getChat(input.chatId) : null
+    if (!target && name === "fork_chat") return json({ error: `${identity.subdomain} has no chat ${String(input.chatId)}.` }, 400)
     if (!target) return peerNotFound()
     const owned = target.createdByChatId === actorChatId
-    if (!owned && name !== "read_chat") return peerNotFound()
+    if (!owned && name !== "read_chat" && name !== "fork_chat") return peerNotFound()
     // The caller reads this chat every few seconds while its turn is writing
     // to it. Loaded through the store's write queue, so a read never catches
     // an entry between its line reaching the file and reaching the cache,
@@ -573,6 +624,9 @@ export function createPeerHandler(deps: PeerHandlerDeps) {
       return json(waiting
         ? { ...page, secretRequests: [...waiting.values()].map(({ id, keys, key }) => ({ id, keys, key })) }
         : page)
+    }
+    if (name === "fork_chat") {
+      return respond(await once(callId, () => forkChat(caller, input, key, target, identity.subdomain, identity.appOrigin)))
     }
     if (name === "send_message") {
       return respond(await once(callId, () => sendMessage(caller, input, key, actorChatId, identity.subdomain)))

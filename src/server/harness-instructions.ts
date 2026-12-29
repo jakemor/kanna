@@ -37,7 +37,7 @@ export const KANNA_ORCHESTRATION_INSTRUCTIONS = [
   // Only the account's main machine is given `machines`, so this costs the
   // rest a line they never act on. A model id is per machine, which is why
   // the worker's list is read first.
-  "- When `get_context` lists machines, the user's other machines, a chat can run on one: `create_chat` with `machine: <name>` and a `projectId` on that machine. Call `get_context` with the same `machine: <name>` first, for its projects and models.",
+  "- When `get_context` lists machines, the user's other machines, a chat can run on one: `create_chat` with `machine: <name>` and a `projectId` on that machine. Call `get_context` with the same `machine: <name>` first, for its projects and models. `fork_chat` copies a chat on the machine it runs on: by its `chatId` for one you started, or with `machine: <name>` for any other chat there.",
   // The parent's half of `buildPromptRefusal` (agent-to-agent.ts): a chat
   // another chat sent work to is refused every prompt, so its questions
   // arrive here in its report.

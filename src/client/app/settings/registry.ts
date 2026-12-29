@@ -130,6 +130,12 @@ export const SETTINGS_ROWS = defineRows({
     description: "Lead each chat in the sidebar's Chats view with its project's icon, in place of the agent's.",
     keywords: ["sidebar", "icon", "favicon", "app icon", "project", "chats", "monogram", "initials"],
   },
+  relevantSection: {
+    sectionId: "general",
+    title: "Show Relevant",
+    description: "Group unread chats, drafts and uncommitted work. Off lists every chat by date instead.",
+    keywords: ["sidebar", "relevant", "chronological", "by date", "sort", "order", "recent", "review", "section", "folder", "chats", "channels"],
+  },
   chatTabs: {
     sectionId: "general",
     title: "Chat Tabs",

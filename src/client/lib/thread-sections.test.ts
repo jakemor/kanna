@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { SidebarChatRow, SidebarData } from "../../shared/types"
 import {
+  computeChatListSections,
   computeSidebarThreadSections,
   computeThreadDateBuckets,
   computeThreadSections,
@@ -929,5 +930,97 @@ describe("pinned sidebar chats", () => {
     const sections = computeSidebarThreadSections(flattenSidebarThreads(unpinned), NOW)
     expect(sections.pinned).toEqual([])
     expect(sections.buckets.flatMap((bucket) => bucket.threads).map((thread) => thread.chatId)).toContain("chat-1")
+  })
+})
+
+describe("computeChatListSections with Relevant off", () => {
+  const NOW = new Date(2026, 9, 1, 12).getTime()
+  const DAY = 24 * 60 * 60 * 1_000
+  const row = (chatId: string, at: number | undefined, extra: Partial<SidebarChatRow> = {}) => makeChatRow({
+    chatId, title: chatId, _creationTime: at ?? NOW - 20 * DAY, lastMessageAt: at, ...extra,
+  })
+  const DRAFTS = new Map([
+    ["old-with-draft", NOW - 60_000],
+    ["only-a-draft", NOW - DAY],
+    ["undated-draft", 0],
+    ["pinned", NOW - 60_000],
+  ])
+  const SENDS = new Map([["sending", NOW]])
+  /** One of every kind of chat a section claims. */
+  const threads = flattenSidebarThreads({
+    projectGroups: [{
+      groupKey: "p", title: "p", realTitle: "p", localPath: "/tmp/p",
+      chats: [
+        row("pinned", NOW - 9 * DAY, { pinnedAt: 1 }),
+        row("running", NOW, { status: "running" }),
+        row("sending", NOW - 3 * DAY),
+        row("unread", NOW - DAY - 1_000, { unread: true }),
+        row("asking", NOW - 2_000, { status: "waiting_for_user" }),
+        row("asking-unsent", undefined, { status: "waiting_for_user", _creationTime: NOW - 2 * DAY }),
+        row("uncommitted", NOW - 2 * DAY - 1_000, { uncommittedWork: true }),
+        row("old-with-draft", NOW - 9 * DAY),
+        row("only-a-draft", undefined),
+        row("undated-draft", undefined, { _creationTime: NOW - 12 * DAY }),
+        row("today", NOW - 3_000),
+        row("month-old", NOW - 30 * DAY),
+        row("empty", undefined),
+      ],
+      archivedChats: [row("archived", NOW - 4 * DAY, { unread: true })],
+      previewChats: [], olderChats: [], defaultCollapsed: false,
+    }],
+  })
+  const compute = (showRelevant: boolean) => computeChatListSections(threads, NOW, DRAFTS, SENDS, showRelevant)
+  const ids = (list: { chatId: string }[]) => list.map((thread) => thread.chatId)
+  const everywhere = (sections: ReturnType<typeof compute>) => ids([
+    ...sections.pinned, ...sections.inProgress, ...sections.relevant,
+    ...sections.buckets.flatMap((bucket) => bucket.threads), ...sections.archived,
+  ])
+
+  test("shows the same chats as with it on, each once", () => {
+    const on = everywhere(compute(true))
+    const off = everywhere(compute(false))
+    expect(new Set(off).size).toBe(off.length)
+    expect([...off].sort()).toEqual([...on].sort())
+    // All but the chat with nothing in it, which no list shows.
+    expect(off.length).toBe(threads.length - 1)
+  })
+
+  test("leaves Pinned, In Progress and Archived as they were", () => {
+    const [on, off] = [compute(true), compute(false)]
+    expect(off.relevant).toEqual([])
+    expect(ids(off.pinned)).toEqual(ids(on.pinned))
+    expect(ids(off.inProgress)).toEqual(ids(on.inProgress))
+    expect(ids(off.inProgress).sort()).toEqual(["running", "sending"])
+    expect(ids(off.archived)).toEqual(ids(on.archived))
+  })
+
+  test("files the rest by last activity, and a chat with only a draft by when it was started", () => {
+    expect(compute(false).buckets.map((bucket) => [bucket.label, ids(bucket.threads), bucket.defaultExpanded])).toEqual([
+      ["Today", ["asking", "today"], true],
+      ["Yesterday", ["only-a-draft", "unread"], true],
+      ["Tuesday", ["asking-unsent", "uncommitted"], true],
+      // The draft typed a minute ago doesn't make an old chat a new one.
+      ["Last Week", ["old-with-draft"], false],
+      ["Last 30 Days", ["undated-draft", "month-old"], false],
+    ])
+  })
+
+  test("the chats keep their own rows, marks included", () => {
+    const unread = compute(false).buckets.flatMap((bucket) => bucket.threads).find((thread) => thread.chatId === "unread")
+    expect(unread).toBe(threads.find((thread) => thread.chatId === "unread"))
+  })
+
+  test("a caller that heads Review itself keeps it, and still has no Relevant", () => {
+    const sections = computeSidebarThreadSections(threads, NOW, DRAFTS, SENDS, false)
+    expect(ids(sections.review)).toEqual(["asking-unsent", "unread", "asking"])
+    expect(sections.relevant).toEqual([])
+    expect(ids(sections.buckets.flatMap((bucket) => bucket.threads))).toContain("uncommitted")
+  })
+
+  test("with it on, only the newest day starts open, as before", () => {
+    expect(compute(true).buckets.map((bucket) => bucket.defaultExpanded)).toEqual([true, false])
+    expect(ids(compute(true).relevant)).toEqual(ids(mergeRelevantThreads(
+      computeSidebarThreadSections(threads, NOW, DRAFTS, SENDS), DRAFTS,
+    )))
   })
 })

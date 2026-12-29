@@ -344,6 +344,25 @@ describe("AppSettingsManager", () => {
     manager.dispose()
   })
 
+  test("Relevant is shown unless turned off, and is written only when off", async () => {
+    const filePath = await createTempFilePath()
+    const manager = new AppSettingsManager(filePath)
+    await manager.initialize()
+
+    expect(manager.getSnapshot()).not.toHaveProperty("relevantSectionEnabled")
+    expect((await manager.writePatch({ relevantSectionEnabled: false })).relevantSectionEnabled).toBe(false)
+    expect((JSON.parse(await readFile(filePath, "utf8")) as { relevantSectionEnabled?: boolean }).relevantSectionEnabled).toBe(false)
+    // Off survives a restart, and a write of something else.
+    const restarted = new AppSettingsManager(filePath)
+    await restarted.initialize()
+    expect((await restarted.writePatch({ theme: "dark" })).relevantSectionEnabled).toBe(false)
+    expect(await restarted.writePatch({ relevantSectionEnabled: true })).not.toHaveProperty("relevantSectionEnabled")
+    expect(JSON.parse(await readFile(filePath, "utf8"))).not.toHaveProperty("relevantSectionEnabled")
+
+    manager.dispose()
+    restarted.dispose()
+  })
+
   test("Disable pre-configured MCP is off unless turned on, and is written only when on", async () => {
     const filePath = await createTempFilePath()
     const manager = new AppSettingsManager(filePath)

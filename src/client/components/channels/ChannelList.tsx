@@ -9,6 +9,7 @@ import { getPathBasename } from "../../lib/formatters"
 import { cn, normalizeChatId } from "../../lib/utils"
 import { useChatHasDraft, useDraftStartTimes } from "../../stores/chatInputStore"
 import { usePendingSendTimes } from "../../stores/pendingSendStore"
+import { useShowRelevant } from "../../stores/relevantSectionStore"
 import { useSectionOverrides } from "../../stores/sidebarSectionStore"
 import { renderChatStatusDot, ThreadRowContent } from "../chat-ui/ThreadRowContent"
 import { ProjectSectionMenu } from "../chat-ui/sidebar/Menus"
@@ -91,13 +92,14 @@ function ChannelPeek({
   const listRef = useRef<HTMLDivElement>(null)
   const draftStartTimes = useDraftStartTimes()
   const pendingSends = usePendingSendTimes()
+  const showRelevant = useShowRelevant()
   // Worked out here, memoized on the project, and not by the list on each of
   // its renders: the sidebar is pushed several times a second through a
   // turn, and this is every chat of a project being sorted into sections,
   // then handed as a fresh list to the chat card below.
   const { peekGroups, canShowMore } = useMemo(() => {
-    const all = getChannelPeekGroups(group, nowMs, draftStartTimes, pendingSends, true)
-    const first = getChannelPeekGroups(group, nowMs, draftStartTimes, pendingSends)
+    const all = getChannelPeekGroups(group, nowMs, draftStartTimes, pendingSends, true, showRelevant)
+    const first = getChannelPeekGroups(group, nowMs, draftStartTimes, pendingSends, false, showRelevant)
     const countChats = (groups: ChannelPeekGroup[]) => (
       groups.reduce((count, peekGroup) => count + peekGroup.threads.length, 0)
     )
@@ -105,7 +107,7 @@ function ChannelPeek({
     // so that chat is simply shown.
     const showAll = pinned || countChats(all) - countChats(first) <= 1
     return { peekGroups: showAll ? all : first, canShowMore: !showAll }
-  }, [draftStartTimes, group, nowMs, pendingSends, pinned])
+  }, [draftStartTimes, group, nowMs, pendingSends, pinned, showRelevant])
   const peekThreads = useMemo(() => peekGroups.flatMap((peekGroup) => peekGroup.threads), [peekGroups])
 
   return (
@@ -376,9 +378,10 @@ export function ChannelList({
   // Browser-local inputs to the sections; see `ThreadSections`.
   const draftStartTimes = useDraftStartTimes()
   const pendingSends = usePendingSendTimes()
+  const showRelevant = useShowRelevant()
   const sections = useMemo(
-    () => computeChannelSections(projectGroups, nowMs, draftStartTimes, pendingSends),
-    [draftStartTimes, nowMs, pendingSends, projectGroups]
+    () => computeChannelSections(projectGroups, nowMs, draftStartTimes, pendingSends, showRelevant),
+    [draftStartTimes, nowMs, pendingSends, projectGroups, showRelevant]
   )
   // In a store, so the sections are as you left them when you come back from
   // a channel (which unmounts this list).

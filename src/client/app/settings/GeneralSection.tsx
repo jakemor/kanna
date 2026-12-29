@@ -293,6 +293,15 @@ export function GeneralSection({
     }
   }
 
+  async function handleRelevantSectionChange(enabled: boolean) {
+    try {
+      setAppSettingsError(null)
+      await handleWriteAppSettings({ relevantSectionEnabled: enabled })
+    } catch (error) {
+      setAppSettingsError(error instanceof Error ? error.message : "Unable to save appearance settings.")
+    }
+  }
+
   async function handleDelegatorModeChange(enabled: boolean) {
     try {
       setAppSettingsError(null)
@@ -417,6 +426,15 @@ export function GeneralSection({
                 void handleProjectIconsInChatsChange(checked)
               }}
               aria-label={SETTINGS_ROWS.projectIconsInChats.title}
+            />
+          </SettingsRow>
+          <SettingsRow def={SETTINGS_ROWS.relevantSection}>
+            <Switch
+              checked={appSettings?.relevantSectionEnabled !== false}
+              onCheckedChange={(checked) => {
+                void handleRelevantSectionChange(checked)
+              }}
+              aria-label={SETTINGS_ROWS.relevantSection.title}
             />
           </SettingsRow>
           <SettingsRow def={SETTINGS_ROWS.chatTabs}>

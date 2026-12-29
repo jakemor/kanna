@@ -8,6 +8,7 @@ import {
   Cpu,
   CornerDownLeft,
   FlaskConical,
+  ListFilter,
   LogIn,
   Monitor,
   Moon,
@@ -67,6 +68,7 @@ export interface SettingsCommandInput {
     | "submitWhileRunning"
     | "newSidebarEnabled"
     | "projectIconsInChats"
+    | "relevantSectionEnabled"
     | "delegatorMode"
     | "chatTabsEnabled"
     | "widgetsPeekEnabled"
@@ -160,6 +162,15 @@ export function buildSettingsCommands({ appSettings, theme, mac }: SettingsComma
       row: SETTINGS_ROWS.projectIconsInChats,
       icon: AppWindow,
       patch: (next) => ({ projectIconsInChats: next }),
+    }))
+    list.push(toggle({
+      id: "toggle-relevant-section",
+      on: appSettings.relevantSectionEnabled !== false,
+      onTitle: "Show Relevant",
+      offTitle: "Hide Relevant",
+      row: SETTINGS_ROWS.relevantSection,
+      icon: ListFilter,
+      patch: (next) => ({ relevantSectionEnabled: next }),
     }))
     list.push(toggle({
       id: "toggle-delegator-mode",

@@ -13,6 +13,7 @@ import { getThreadDetailLabel } from "../../lib/thread-detail-label"
 import { flattenSidebarThreads, listedThreads, type SidebarThread } from "../../lib/thread-sections"
 import { cn } from "../../lib/utils"
 import { useChatHasDraft } from "../../stores/chatInputStore"
+import { useShowRelevant } from "../../stores/relevantSectionStore"
 import { useSidebarStore } from "../../stores/sidebarStore"
 
 const RECENT_CHAT_LIMIT = 12
@@ -120,6 +121,7 @@ export function EmptyStateProjectChats({ projectId, activeChatId, cascadeIn = fa
     [activeChatId, group],
   )
 
+  const showRelevant = useShowRelevant()
   const groups = useMemo<ProjectChatGroup[]>(() => {
     if (trimmedQuery) {
       const matches = threads
@@ -130,8 +132,8 @@ export function EmptyStateProjectChats({ projectId, activeChatId, cascadeIn = fa
         .map((entry) => entry.thread)
       return [{ key: "results", label: "Results", threads: matches }]
     }
-    return getProjectChatGroups(threads, nowMs, { includeArchived: false, limit: RECENT_CHAT_LIMIT })
-  }, [nowMs, threads, trimmedQuery])
+    return getProjectChatGroups(threads, nowMs, { includeArchived: false, limit: RECENT_CHAT_LIMIT, showRelevant })
+  }, [nowMs, showRelevant, threads, trimmedQuery])
 
   const stuckSentinelRef = useRef<HTMLDivElement | null>(null)
   const stuck = useStuckUnderHeader(stuckSentinelRef, threads.length > 0)

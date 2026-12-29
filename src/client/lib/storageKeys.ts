@@ -48,6 +48,9 @@ export const SIDEBAR_PINNED_EXPANDED_STORAGE_KEY = "kanna:sidebar-pinned-expande
 /** localStorage: JSON map of project id to the chats viewed in it, most recent first. See lib/lastViewedChats.ts. */
 export const LAST_VIEWED_CHATS_STORAGE_KEY = "kanna:last-viewed-chats"
 
+/** localStorage: "1" while Relevant is off on the server, as last heard. See stores/relevantSectionStore.ts. */
+export const RELEVANT_SECTION_HIDDEN_STORAGE_KEY = "kanna:relevant-section-hidden"
+
 /** localStorage: focus mode is on, so the sidebar shows only the open chat's project. */
 export const SIDEBAR_FOCUS_MODE_STORAGE_KEY = "kanna:sidebar-focus-mode"
 

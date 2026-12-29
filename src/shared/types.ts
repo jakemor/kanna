@@ -1538,6 +1538,12 @@ export interface AppSettingsSnapshot {
    */
   projectIconsInChats?: boolean
   /**
+   * Show the "Relevant" section in lists of chats and of channels. Off, what
+   * it would hold is listed by date with the rest. On unless false, and
+   * absent when on.
+   */
+  relevantSectionEnabled?: boolean
+  /**
    * Delegator mode: a chat the user starts (one with no parent) is made a
    * delegator (`ChatRecord.delegator`). It decides only when a chat is made,
    * so turning it off leaves every existing delegator one. On unless false,
@@ -1626,6 +1632,7 @@ export interface AppSettingsPatch {
   submitWhileRunning?: SubmitWhileRunning
   newSidebarEnabled?: boolean
   projectIconsInChats?: boolean
+  relevantSectionEnabled?: boolean
   delegatorMode?: boolean
   chatTabsEnabled?: boolean
   widgetsPeekEnabled?: boolean

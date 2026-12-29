@@ -77,6 +77,14 @@ describe("buildSettingsCommands", () => {
     expect(byId(on, "toggle-disable-preconfigured-mcp").effect).toEqual({ type: "patch", patch: { disablePreconfiguredMcp: false } })
   })
 
+  test("Relevant is shown unless turned off", () => {
+    expect(byId(build(), "toggle-relevant-section").title).toBe("Hide Relevant")
+    expect(byId(build(), "toggle-relevant-section").effect).toEqual({ type: "patch", patch: { relevantSectionEnabled: false } })
+    const off = build({ appSettings: { ...appSettings, relevantSectionEnabled: false } })
+    expect(byId(off, "toggle-relevant-section").title).toBe("Show Relevant")
+    expect(topMatch(build(), "relevant")).toBe("toggle-relevant-section")
+  })
+
   test("Delegator Mode is on unless turned off", () => {
     expect(byId(build(), "toggle-delegator-mode").title).toBe("Disable Delegator Mode")
     expect(byId(build(), "toggle-delegator-mode").effect).toEqual({ type: "patch", patch: { delegatorMode: false } })

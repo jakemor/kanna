@@ -68,6 +68,7 @@ import { usePendingSendStore } from "../../stores/pendingSendStore"
 import { useRightSidebarStore, useWidgetsOpen } from "../../stores/rightSidebarStore"
 import { getPaneChatKey, usePaneChatKey } from "../../lib/paneVisibility"
 import { setFocusMode, useFocusModeEnabled } from "../../stores/focusModeStore"
+import { useShowRelevant } from "../../stores/relevantSectionStore"
 import { useSidebarStore } from "../../stores/sidebarStore"
 import { useTerminalLayoutStore } from "../../stores/terminalLayoutStore"
 import { useTerminalPreferencesStore } from "../../stores/terminalPreferencesStore"
@@ -1233,10 +1234,11 @@ export function CommandPalette({ state }: { state: KannaState }) {
   // "Chats in <project>" sub-page, empty query: the same grouping as the
   // sidebar's Chats tab (In Progress, Review, date buckets, archived last) —
   // flat headers, no collapsing.
+  const showRelevant = useShowRelevant()
   const projectChatSections = useMemo(() => {
     if (page !== "project-chats" || trimmedQuery) return null
-    return computeSidebarThreadSections(projectChatsThreads, nowMs)
-  }, [projectChatsThreads, nowMs, page, trimmedQuery])
+    return computeSidebarThreadSections(projectChatsThreads, nowMs, undefined, undefined, showRelevant)
+  }, [projectChatsThreads, nowMs, page, showRelevant, trimmedQuery])
 
   // Typing on the sub-page collapses the groups into fuzzy search results.
   const projectChatResults = useMemo(() => {

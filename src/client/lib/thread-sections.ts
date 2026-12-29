@@ -334,6 +334,19 @@ function relevantSortKey(thread: SidebarThread, draftStartTimes?: DraftStartTime
   return draftStartTimes?.get(thread.chatId) || thread.lastActivityAt
 }
 
+/**
+ * The date a chat is filed under when Relevant is off and everything goes by
+ * date: its last activity, draft or not, since a sentence typed into an old
+ * chat is not something that happened in it. Only a chat with no activity at
+ * all goes by when its draft was started, or by its creation for a draft with
+ * no known start. The iOS app dates them the same way.
+ */
+export function chronologicalAt(thread: SidebarThread, draftStartTimes?: DraftStartTimes): number {
+  const { row } = thread
+  if (row.lastMessageAt || row.lastAgentMessageAt || row.lastTurnEndedAt) return thread.lastActivityAt
+  return draftStartTimes?.get(thread.chatId) || thread.lastActivityAt
+}
+
 /** How many chats the "Recents" section shows. */
 export const RECENT_THREADS_LIMIT = 5
 
@@ -386,7 +399,10 @@ export interface ThreadDateBucket {
   /** "Today" | "Yesterday" | "Friday" | "Last Friday" | "Monday Jun 7th" | "This Week" | "Last Week" | "Last 30 Days". */
   label: string
   threads: SidebarThread[]
-  /** Only the first (most recent) bucket starts expanded; everything below it is collapsed. */
+  /**
+   * Only the first (most recent) bucket starts expanded; everything below it
+   * is collapsed. With Relevant off, every recent day starts expanded.
+   */
   defaultExpanded: boolean
 }
 
@@ -394,7 +410,10 @@ export interface SidebarThreadSections {
   pinned: SidebarThread[]
   inProgress: SidebarThread[]
   review: SidebarThread[]
-  /** Chats bearing on the project's uncommitted work — sits above the buckets. */
+  /**
+   * Chats bearing on the project's uncommitted work — sits above the buckets.
+   * Empty with Relevant off, when they are in the buckets.
+   */
   relevant: SidebarThread[]
   buckets: ThreadDateBucket[]
   /** Archived chats, most recent first — rendered as the trailing collapsed section. */
@@ -472,27 +491,35 @@ function dayBucketLabel(dayStart: number, todayStart: number): string {
  * delete at 90) bounds the list. Empty buckets are never emitted.
  *
  * Only the first bucket returned — the most recent day of activity — starts
- * expanded. Every section below it defaults collapsed.
+ * expanded. Every section below it defaults collapsed. `expandedCount` opens
+ * more of them, newest first.
  */
-export function computeThreadDateBuckets(threads: SidebarThread[], nowMs: number): ThreadDateBucket[] {
+export function computeThreadDateBuckets(threads: SidebarThread[], nowMs: number, {
+  dateOf = (thread) => thread.lastActivityAt,
+  expandedCount = 1,
+}: {
+  /** What a chat is filed and sorted by. */
+  dateOf?: (thread: SidebarThread) => number
+  expandedCount?: number
+} = {}): ThreadDateBucket[] {
   const todayStart = startOfDay(nowMs)
   const thisWeekStart = mondayOfWeek(todayStart)
   const lastWeekStart = addDays(thisWeekStart, -7)
 
-  const sorted = [...threads].sort((left, right) => right.lastActivityAt - left.lastActivityAt)
+  const sorted = [...threads].sort((left, right) => dateOf(right) - dateOf(left))
 
   // The most recent distinct days that saw activity — these become their own
   // sections. Sorted newest-first, so the first N distinct day-starts win.
   const recentDayStarts = new Set<number>()
   for (const thread of sorted) {
-    const dayStart = startOfDay(thread.lastActivityAt)
+    const dayStart = startOfDay(dateOf(thread))
     recentDayStarts.add(dayStart)
     if (recentDayStarts.size === RECENT_ACTIVITY_DAY_BUCKETS) break
   }
 
   const buckets = new Map<string, Omit<ThreadDateBucket, "defaultExpanded">>()
   for (const thread of sorted) {
-    const activityAt = thread.lastActivityAt
+    const activityAt = dateOf(thread)
     const dayStart = startOfDay(activityAt)
 
     let key: string
@@ -520,12 +547,34 @@ export function computeThreadDateBuckets(threads: SidebarThread[], nowMs: number
   // below the newest day of activity is history you scroll past, so it stays
   // folded until asked for; the sections above (In Progress, Relevant) are
   // where the live work lives.
-  return [...buckets.values()].map((bucket, index) => ({ ...bucket, defaultExpanded: index === 0 }))
+  return [...buckets.values()].map((bucket, index) => ({ ...bucket, defaultExpanded: index < expandedCount }))
+}
+
+/**
+ * The date buckets with Relevant off, when they are the whole list below In
+ * Progress: a chat's date falls back to its draft's (`chronologicalAt`), and
+ * each of the recent days starts open. With only the newest open, the chats
+ * Relevant kept in sight would all be folded away the morning after.
+ */
+function computeChronologicalBuckets(
+  threads: SidebarThread[],
+  nowMs: number,
+  draftStartTimes?: DraftStartTimes,
+): ThreadDateBucket[] {
+  return computeThreadDateBuckets(threads, nowMs, {
+    dateOf: (thread) => chronologicalAt(thread, draftStartTimes),
+    expandedCount: RECENT_ACTIVITY_DAY_BUCKETS,
+  })
 }
 
 /**
  * Pinned chats keep their section across status changes. Other chats appear
  * in In Progress, Relevant, or date buckets. Archived chats stay separate.
+ *
+ * With Relevant off (`showRelevant`, the user's setting) its chats go to the
+ * date buckets, a chat with nothing but a draft included. Review stays its own
+ * list for the callers that head it that way; `computeChatListSections` is for
+ * those that fold it into Relevant.
  */
 export function computeSidebarThreadSections(
   threads: SidebarThread[],
@@ -542,6 +591,7 @@ export function computeSidebarThreadSections(
    * for the same reason as the drafts above: the server has not been told yet.
    */
   pendingSends?: PendingSendTimes,
+  showRelevant = true,
 ): SidebarThreadSections {
   // Pins stay in one section when status or activity changes. Within it they
   // sort exactly like Relevant, where you left off first, not in pin order: a
@@ -570,8 +620,10 @@ export function computeSidebarThreadSections(
     pinned,
     inProgress,
     review,
-    relevant,
-    buckets: computeThreadDateBuckets(rest, nowMs),
+    relevant: showRelevant ? relevant : [],
+    buckets: showRelevant
+      ? computeThreadDateBuckets(rest, nowMs)
+      : computeChronologicalBuckets([...relevant, ...rest], nowMs, draftStartTimes),
     archived: getArchivedThreads(threads),
   }
 }
@@ -617,4 +669,29 @@ export function mergeRelevantThreads(
 ): SidebarThread[] {
   return [...sections.review, ...sections.relevant]
     .sort((left, right) => relevantSortKey(right, draftStartTimes) - relevantSortKey(left, draftStartTimes))
+}
+
+/** `SidebarThreadSections` as a list of chats shows them: Review is part of Relevant. */
+export type ChatListSections = Omit<SidebarThreadSections, "review">
+
+/**
+ * The sections of a list of chats: the Chats view, a channel's chats, a
+ * delegator's, and a channel's hover card. Review is folded into Relevant
+ * (`mergeRelevantThreads`), and with Relevant off both go by date with
+ * everything else: a chat waiting on you keeps its mark on its row, not a
+ * place at the top.
+ */
+export function computeChatListSections(
+  threads: SidebarThread[],
+  nowMs: number,
+  draftStartTimes?: DraftStartTimes,
+  pendingSends?: PendingSendTimes,
+  showRelevant = true,
+): ChatListSections {
+  const sections = computeSidebarThreadSections(threads, nowMs, draftStartTimes, pendingSends, showRelevant)
+  const { review, ...rest } = sections
+  if (showRelevant) return { ...rest, relevant: mergeRelevantThreads(sections, draftStartTimes) }
+  if (review.length === 0) return rest
+  const dated = [...review, ...rest.buckets.flatMap((bucket) => bucket.threads)]
+  return { ...rest, buckets: computeChronologicalBuckets(dated, nowMs, draftStartTimes) }
 }

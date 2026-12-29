@@ -1,4 +1,5 @@
 import { useChatHasDraft } from "../../stores/chatInputStore"
+import { useShowRelevant } from "../../stores/relevantSectionStore"
 import { computeSidebarThreadSections, type SidebarThread } from "../../lib/thread-sections"
 import { getThreadDetailLabel, type ThreadDetailScope } from "../../lib/thread-detail-label"
 import { ThreadRowContent } from "../chat-ui/ThreadRowContent"
@@ -51,19 +52,22 @@ export interface ProjectChatGroup {
 /**
  * One project's chats under the sidebar Chats tab's headings — Pinned,
  * In Progress, Review, Relevant, date buckets, Archived — empty groups
- * dropped.
+ * dropped. With Relevant off its chats are under their dates; Review is a
+ * heading of its own here, and stays.
  * The palette's "Chats in <project>" page and the new chat page's project card
  * both group by this, so the two read the same.
  */
 export function getProjectChatGroups(threads: SidebarThread[], nowMs: number, {
   includeArchived = true,
   limit,
+  showRelevant = true,
 }: {
   includeArchived?: boolean
   /** Rows to show at most, taken in heading order. */
   limit?: number
+  showRelevant?: boolean
 } = {}): ProjectChatGroup[] {
-  const sections = computeSidebarThreadSections(threads, nowMs)
+  const sections = computeSidebarThreadSections(threads, nowMs, undefined, undefined, showRelevant)
   let remaining = limit ?? Number.POSITIVE_INFINITY
   return [
     { key: "pinned", label: "Pinned", threads: sections.pinned },
@@ -90,7 +94,8 @@ export function ProjectChatSections({
   nowMs: number
   onSelect: (thread: SidebarThread) => void
 }) {
-  return getProjectChatGroups(threads, nowMs).map((group) => (
+  const showRelevant = useShowRelevant()
+  return getProjectChatGroups(threads, nowMs, { showRelevant }).map((group) => (
     <CommandGroup key={group.key} heading={group.label}>
       {group.threads.map((thread) => (
         <ThreadItem

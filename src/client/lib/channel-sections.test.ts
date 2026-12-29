@@ -4,6 +4,7 @@ import {
   computeChannelSections,
   getChannelPeekGroups,
   isChannelRelevant,
+  PEEK_MIN_DATED_CHATS,
   RECENT_CHANNEL_DAYS,
   RELEVANT_CHANNEL_ACTIVITY_MS,
 } from "./channel-sections"
@@ -329,5 +330,81 @@ describe("getChannelPeekGroups", () => {
 
   test("is empty for a project with no chats to show", () => {
     expect(peek([chat("unsent", NOW, { lastMessageAt: undefined })])).toEqual([])
+  })
+})
+
+describe("computeChannelSections with Relevant off", () => {
+  const DIRTY: SidebarProjectGitState = { dirty: true, ahead: 0, untrackedOnly: false }
+  const compute = (groups: SidebarProjectGroup[], showRelevant: boolean, drafts?: Map<string, number>) => (
+    computeChannelSections(groups, NOW, drafts, undefined, showRelevant)
+      .map((section) => [section.label, section.groups.map((group) => group.groupKey), section.defaultExpanded])
+  )
+
+  test("files its projects by their latest chat, a lone draft included", () => {
+    const drafts = new Map([["d", NOW - DAY]])
+    const groups = [
+      { ...project("pinned", [chat("a", NOW - 9 * DAY)]), pinnedAt: 1 },
+      project("busy", [chat("b", NOW, { status: "running" })], DIRTY),
+      project("waiting", [chat("c", NOW - 2 * DAY, { unread: true })]),
+      project("only-a-draft", [chat("d", NOW - 20 * DAY, { lastMessageAt: undefined })]),
+      project("dirty", [chat("e", NOW)], DIRTY),
+      project("dirty-old", [chat("f", NOW - 20 * DAY)], DIRTY),
+      project("dirty-no-chats", [], DIRTY),
+      project("clean", [chat("g", NOW - 3 * DAY)]),
+    ]
+    const off = compute(groups, false, drafts)
+    expect(off).toEqual([
+      ["Pinned", ["pinned"], true],
+      ["In Progress", ["busy"], true],
+      ["Recent", ["dirty", "only-a-draft", "waiting", "clean"], true],
+      ["Older", ["dirty-old"], false],
+      ["No Recent Chats", ["dirty-no-chats"], false],
+    ])
+    const names = (sections: typeof off) => sections.flatMap((section) => section[1] as string[]).sort()
+    expect(names(off)).toEqual(groups.map((group) => group.groupKey).sort())
+    expect(names(off)).toEqual(names(compute(groups, true, drafts)))
+  })
+
+  test("opens the first section by age when nothing is recent", () => {
+    const old = [project("a", [chat("a", NOW - 20 * DAY)], DIRTY), project("b", [])]
+    expect(compute(old, false)).toEqual([["Older", ["a"], true], ["No Recent Chats", ["b"], false]])
+    expect(compute([project("b", [], DIRTY)], false)).toEqual([["No Recent Chats", ["b"], true]])
+    // With Relevant on they start folded, as they did.
+    expect(compute([project("a", [chat("a", NOW - 20 * DAY)])], true)).toEqual([["Older", ["a"], false]])
+  })
+})
+
+describe("getChannelPeekGroups with Relevant off", () => {
+  const peek = (chats: SidebarChatRow[], all = false) => (
+    getChannelPeekGroups(project("p", chats), NOW, new Map([["draft", NOW - 1_000]]), undefined, all, false)
+      .map((peekGroup) => [peekGroup.label, peekGroup.threads.map((thread) => thread.chatId)])
+  )
+
+  test("goes back as many days as it takes to offer a few chats", () => {
+    const chats = [
+      chat("pinned", NOW - 9 * DAY, { pinnedAt: 1 }),
+      chat("running", NOW, { status: "running" }),
+      chat("draft", NOW - 30 * DAY, { lastMessageAt: undefined }),
+      chat("unread", NOW - DAY, { unread: true }),
+      chat("uncommitted", NOW - 2 * DAY, { uncommittedWork: true }),
+      chat("last-week-a", NOW - 8 * DAY),
+      chat("last-week-b", NOW - 8 * DAY - 1_000),
+      chat("month-old", NOW - 30 * DAY),
+    ]
+    const near = [
+      ["Pinned", ["pinned"]],
+      ["In Progress", ["running"]],
+      ["Today", ["draft"]],
+      ["Yesterday", ["unread"]],
+      ["Tuesday", ["uncommitted"]],
+      ["Last Week", ["last-week-a", "last-week-b"]],
+    ]
+    expect(peek(chats)).toEqual(near)
+    expect(peek(chats, true)).toEqual([...near, ["Last 30 Days", ["month-old"]]])
+  })
+
+  test("is the latest day alone when that is enough", () => {
+    const today = Array.from({ length: PEEK_MIN_DATED_CHATS }, (_, index) => chat(`t${index}`, NOW - index))
+    expect(peek([...today, chat("yesterday", NOW - DAY)])).toEqual([["Today", today.map((row) => row.chatId)]])
   })
 })

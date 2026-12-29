@@ -2,12 +2,12 @@ import { memo, useMemo } from "react"
 import { Archive, ChevronRight, MoreHorizontal } from "lucide-react"
 import type { SidebarChatRow } from "../../../../shared/types"
 import {
-  computeSidebarThreadSections,
-  mergeRelevantThreads,
+  computeChatListSections,
   type SidebarThread,
 } from "../../../lib/thread-sections"
 import { useDraftStartTimes } from "../../../stores/chatInputStore"
 import { usePendingSendTimes } from "../../../stores/pendingSendStore"
+import { useShowRelevant } from "../../../stores/relevantSectionStore"
 import { useSectionOverrides } from "../../../stores/sidebarSectionStore"
 import type { ThreadDetailScope } from "../../../lib/thread-detail-label"
 import { cn, normalizeChatId } from "../../../lib/utils"
@@ -144,7 +144,8 @@ interface Props {
 
 /**
  * Shows Pinned, In Progress, Relevant, date buckets, then Archived.
- * Empty sections stay hidden. Date buckets offer Archive All.
+ * Relevant, which Review is part of here, is left out when the user has it
+ * off, and its chats are under their dates. Empty sections stay hidden. Date buckets offer Archive All.
  */
 function ThreadSectionsImpl({
   threads,
@@ -174,15 +175,12 @@ function ThreadSectionsImpl({
   // acknowledged is not on the rows either, and without it the chat you just
   // sent to would drop out of every section until the server caught up.
   const pendingSends = usePendingSendTimes()
+  const showRelevant = useShowRelevant()
   const sections = useMemo(
-    () => computeSidebarThreadSections(threads, nowMs, draftStartTimes, pendingSends),
-    [draftStartTimes, nowMs, pendingSends, threads]
+    () => computeChatListSections(threads, nowMs, draftStartTimes, pendingSends, showRelevant),
+    [draftStartTimes, nowMs, pendingSends, showRelevant, threads]
   )
-  // This tab shows Review inside Relevant rather than as its own header.
-  const relevant = useMemo(
-    () => mergeRelevantThreads(sections, draftStartTimes),
-    [draftStartTimes, sections]
-  )
+  const { relevant } = sections
   const normalizedActiveChatId = activeChatId ? normalizeChatId(activeChatId) : null
   // User toggles override each bucket's default (Today/Yesterday open, rest
   // closed). Keyed by stable bucket key so state survives day rollovers sanely.

@@ -13,12 +13,12 @@ import { peerViewChatId } from "../shared/peer-view"
 import { getCodexReasoningOptions, providerHasKannaTools } from "../shared/types"
 import { buildAgentToAgentNote, type AgentToAgentTurn } from "./agent-to-agent"
 import type { ChatChange, ChatCommands } from "./chat-commands"
-import type { EventStore } from "./event-store"
+import { getForkedChatTitle, type EventStore } from "./event-store"
 import type { ChatRecord, ChatRemote } from "./events"
 import { renderToolResultContent } from "./handoff"
-import { FLEET_UNAVAILABLE_ERROR, NOT_MAIN_ERROR, PeerCallError, type PeerClient } from "./peer-client"
+import { FLEET_UNAVAILABLE_ERROR, NOT_MAIN_ERROR, PEER_CALL_KEY_FIELD, PeerCallError, type PeerClient } from "./peer-client"
 import { createSecretsInbox } from "./peer-secrets"
-import { parsePeerSessionToken } from "./peer-turn"
+import { formatPeerSessionToken, parsePeerSessionToken } from "./peer-turn"
 import type { SecretsService } from "./secrets"
 import { linkChatMachine } from "./peer-link-machine"
 import { getServerProviderCatalog, normalizeServerModel, SERVER_PROVIDERS } from "./provider-catalog"
@@ -29,6 +29,7 @@ import {
   ScheduleRunner,
   type ScheduleFireResult,
 } from "./schedules"
+import { timestamped } from "./transcript"
 
 /**
  * What an agent can do to chats, and the rules that keep that safe.
@@ -102,6 +103,9 @@ const READ_TAIL_WINDOW = 2_000
 const SUBCHAT_TASK_PREFIX = "chat:"
 /** Sub-chats listed in a parent's task log. Everything running is always listed. */
 const TASK_LOG_CHATS = 20
+/** Tries of a `fork_chat` on another machine, and the wait after the first. The caller is waiting for the answer. */
+const REMOTE_FORK_TRIES = 3
+const REMOTE_FORK_RETRY_MS = 500
 const BOOT_SWEEP_MS = 60_000
 /**
  * How long a sub-chat whose background work ended is given to start the turn
@@ -1447,9 +1451,18 @@ export class ChatOrchestrator {
     showInSidebar?: boolean
     /** Makes the fork a delegator, or not. By default it keeps the source's role. */
     delegator?: boolean
+    /** Forks `chatId` on another machine of the account, whoever started it there. */
+    machine?: string
+    /** The id to give the fork. No tool takes one, as with `createChat`'s `chatId`. */
+    newChatId?: string
   }) {
-    const source = this.requireChat(input.chatId ?? actorChatId)
     const caller = this.requireChat(actorChatId)
+    if (input.machine !== undefined) {
+      if (!input.chatId) throw new Error("fork_chat with machine needs chatId: a chat on that machine. list_chats with machine lists them.")
+      return this.forkRemoteChat(caller, { machine: input.machine, chatId: input.chatId }, input)
+    }
+    const source = this.requireChat(input.chatId ?? actorChatId)
+    if (source.remote) return this.forkRemoteChat(caller, source, input)
     // A fork handed work is delegation, so it reports back unless told not to.
     // A delegator's fork is under it either way.
     const subchat = this.isDelegating(caller) ? true : input.subchat ?? Boolean(input.message)
@@ -1460,7 +1473,7 @@ export class ChatOrchestrator {
     const forked = await this.commands.fork(source.id, {
       createdByChatId: actorChatId,
       ...(subchat ? { parentChatId: actorChatId } : {}),
-    }, { hidden })
+    }, { hidden, ...(input.newChatId !== undefined ? { chatId: input.newChatId } : {}) })
     const chat = this.requireChat(forked.result.chatId)
     if (input.delegator !== undefined && Boolean(chat.delegator) !== input.delegator) {
       await this.commands.setDelegator(chat.id, input.delegator)
@@ -1474,9 +1487,118 @@ export class ChatOrchestrator {
         autoPlan: chat.autoPlan,
       })
       await this.send(actorChatId, chat, input.message, run, { report: subchat })
+    } else {
+      // The copy has run nothing, so it has no last model of its own, and the
+      // message that starts it later would get the provider's default.
+      const run = this.ownRun(source)
+      await this.store.setChatNextRun(chat.id, { ...run, provider: run.provider ?? chat.provider!, setAt: Date.now() })
     }
     this.push({ ...forked.changed, chatIds: [chat.id] })
     return this.summarize(this.requireChat(chat.id))
+  }
+
+  /**
+   * An agent's fork of a chat that runs on another machine: a stand-in of
+   * this machine's, or any chat there by its id. The rules are
+   * `createRemoteChat`'s, and are checked before anything is copied.
+   */
+  private async forkRemoteChat(caller: ChatRecord, source: ChatRecord | { machine: string; chatId: string }, input: Parameters<ChatOrchestrator["forkChat"]>[1]) {
+    if (input.subchat === false) throw new Error("A chat on another machine is always a sub-chat of this one. Leave subchat unset.")
+    this.checkDepth(caller.id)
+    this.remotePlanMode(caller.id, input.planMode)
+    const chat = await this.forkOnMachine(source, {
+      // A stand-in's fork is listed under the project its source is, as a local fork is.
+      projectId: "id" in source ? source.projectId : caller.projectId,
+      lineage: { createdByChatId: caller.id, parentChatId: caller.id },
+      hidden: input.showInSidebar !== true,
+      title: input.title?.trim(),
+      delegator: input.delegator,
+    })
+    await this.stageRemoteRun(caller.id, chat, input)
+    // The copy exists there already, so this is a follow-up like any other.
+    if (input.message) {
+      await this.send(caller.id, chat, input.message, this.localRunFor(chat, this.requireChat(chat.id).remote!), { report: true })
+    }
+    this.push({ sidebar: true, localProjects: true, chatIds: [chat.id] })
+    return this.summarize(this.requireChat(chat.id))
+  }
+
+  /**
+   * The user's fork of a stand-in (`AgentCoordinator.forkChat`): like their
+   * fork of a local chat, a chat of their own in the sidebar, under no parent.
+   */
+  async forkStandIn(source: ChatRecord, lineage?: { parentChatId?: string; createdByChatId?: string }, options?: { hidden?: boolean }) {
+    const chat = await this.forkOnMachine(source, { projectId: source.projectId, lineage, hidden: options?.hidden })
+    return { chatId: chat.id }
+  }
+
+  /**
+   * Copies a chat on the machine it runs on, then makes the stand-in for the
+   * copy. In that order, so a refusal there leaves nothing here.
+   */
+  private async forkOnMachine(source: ChatRecord | { machine: string; chatId: string }, options: {
+    projectId: string
+    lineage?: { parentChatId?: string; createdByChatId?: string }
+    hidden?: boolean
+    title?: string
+    delegator?: boolean
+  }) {
+    const standIn = "id" in source ? source : null
+    const sourceId = "id" in source ? parsePeerSessionToken(source.sessionToken)?.chatId : source.chatId
+    const machine = await this.requireTarget("id" in source ? source.remote!.machine : source.machine)
+    if (!sourceId) throw new Error(`Chat ${standIn!.id} has not started on ${machine} yet, so there is nothing to fork.`)
+    const forked = await this.callFork(machine, {
+      chatId: sourceId,
+      title: options.title || getForkedChatTitle(standIn?.title ?? ""),
+      ...(options.delegator !== undefined ? { delegator: options.delegator } : {}),
+    })
+    const created = await this.commands.create(options.projectId, options.lineage, {
+      hidden: options.hidden,
+      // As in `createRemoteChat`: no agent on this machine to delegate.
+      delegator: false,
+      // The run settings asked for the source carry over. With none, the copy
+      // keeps what its source ran with there.
+      remote: { ...standIn?.remote, machine, projectId: forked.projectId, delegator: Boolean(forked.delegator) },
+    })
+    const { chatId } = created.result
+    try {
+      // At the end of the copied history: the first turn mirrors only what is
+      // said after it. Silent, since the copy has answered nothing yet.
+      await this.store.setSessionToken(chatId, formatPeerSessionToken({ chatId: forked.chatId, cursor: forked.copiedEntries - 1, silent: true }))
+      const provider = SERVER_PROVIDERS.find((entry) => entry.id === forked.provider)?.id ?? standIn?.provider ?? "claude"
+      await this.store.setChatProvider(chatId, provider)
+      await this.store.renameChat(chatId, forked.title)
+      await this.store.appendMessage(chatId, timestamped({ kind: "assistant_text", text: `Running on ${machine}: ${forked.appUrl}` }))
+      // As a local fork does: without it the sidebar takes the chat for an empty draft.
+      await this.store.recordLastMessageAt(chatId, Date.parse(forked.lastMessageAt ?? "") || this.now())
+    } catch (error) {
+      // Half made, it would start a new chat there on its first message.
+      await this.store.deleteChat(chatId).catch(() => {})
+      throw error
+    }
+    return this.requireChat(chatId)
+  }
+
+  /** `fork_chat` on another machine, tried again when no answer came. One key for every try, so they make one copy. */
+  private async callFork(machine: string, input: { chatId: string; title: string; delegator?: boolean }) {
+    const call = { ...input, [PEER_CALL_KEY_FIELD]: crypto.randomUUID() }
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const answer = await this.peer!.callPeer(machine, "fork_chat", call) as Partial<AgentChatSummary> & { appUrl?: string; copiedEntries?: number }
+        const { chatId, projectId, copiedEntries, title = input.title } = answer
+        if (typeof chatId !== "string" || typeof projectId !== "string" || !Number.isInteger(copiedEntries)) {
+          throw new Error(`${machine} did not say which chat it made.`)
+        }
+        return { ...answer, chatId, projectId, title, copiedEntries: copiedEntries! }
+      } catch (error) {
+        // The tool refuses with a 400, so a 404 is a machine without it.
+        if (error instanceof PeerCallError && error.status === 404) {
+          throw new Error(`${machine} runs a Kanna from before its chats could be forked from another machine. Update Kanna on ${machine} to fork chats there.`)
+        }
+        if (!(error instanceof PeerCallError) || error.final || attempt === REMOTE_FORK_TRIES) throw error
+        await Bun.sleep(REMOTE_FORK_RETRY_MS * attempt)
+      }
+    }
   }
 
   async sendMessage(actorChatId: string, input: RunOptions & {

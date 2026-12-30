@@ -373,14 +373,6 @@ describe("a chat on another machine", () => {
     expect(main.store.getChat(chat.chatId)?.remote).toMatchObject({ planMode: true })
   })
 
-  test("it cannot be forked", async () => {
-    const setup = await account()
-    const { main } = setup
-    const { root, chatId } = await delegated(setup)
-    await expect(main.orchestrator.forkChat(root, { chatId, title: "A copy" })).rejects.toThrow("runs on another machine cannot be forked")
-    await expect(main.agent.forkChat(chatId)).rejects.toThrow("runs on another machine cannot be forked")
-  })
-
   test("the user typing in it here sends a follow-up to the worker's chat", async () => {
     const setup = await account()
     const { plane, main, worker } = setup
@@ -399,6 +391,184 @@ describe("a chat on another machine", () => {
     await until(() => main.texts(chatId).includes("All green."), "the second reply mirrored")
     // Mirrored once each, with no machine line for the second turn.
     expect(main.texts(chatId).slice(1)).toEqual(["Build fixed.", "All green."])
+  })
+})
+
+describe("forking a chat that runs on the worker", () => {
+  /** A delegated chat that has replied once and holds a session there, as a real provider's would. */
+  async function replied(setup: { main: TestMachine; worker: TestMachine }, input: Record<string, unknown> = {}) {
+    const chat = await delegated(setup, input)
+    await setup.worker.store.setSessionToken(chat.workerChatId, "thread-1")
+    setup.worker.codex.finish(chat.workerChatId, "Build fixed.")
+    await until(() => setup.main.orchestrator.readChat({ chatId: chat.chatId }).chat.status === "completed", "the source settling")
+    return chat
+  }
+  const remoteOf = (main: TestMachine, chatId: string) => parsePeerSessionToken(main.store.getChat(chatId)!.sessionToken)!
+  const forksOn = (worker: TestMachine) => [...worker.store.state.chatsById.values()].filter((chat) => chat.forkedFromChatId)
+
+  test("with a message, the copy runs there and reports only its own reply", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { root, chatId, workerChatId } = await replied(setup, { model: "gpt-5.6-sol", effort: "high" })
+    const before = worker.entries(workerChatId)
+
+    const fork = await main.orchestrator.forkChat(root, { chatId, title: "Tests", message: "now the tests" })
+    expect(fork).toMatchObject({ title: "Tests", machine: "studio", parentChatId: root, createdByChatId: root, hidden: true })
+    const copy = remoteOf(main, fork.chatId).chatId
+    expect(main.store.getChat(fork.chatId)?.remote).toEqual(main.store.getChat(chatId)!.remote)
+    expect(worker.store.getChat(copy)).toMatchObject({
+      title: "Tests", forkedFromChatId: workerChatId, createdByChatId: peerLinkChatId("main-mac", 0), pendingForkSessionToken: "thread-1",
+    })
+    expect(worker.store.getChat(copy)).not.toHaveProperty("parentChatId")
+    await until(() => worker.codex.hasOpenTurn(copy), "the copy's turn")
+    await until(() => plane.forwardsOf("send_message").length === 1, "the forwarded message")
+    expect(plane.forwardsOf("send_message")[0]!.body).toMatchObject({ chatId: copy, message: "now the tests", model: "gpt-5.6-sol", effort: "high" })
+
+    worker.codex.finish(copy, "Tests green.")
+    await until(() => main.orchestrator.readChat({ chatId: fork.chatId }).chat.status === "completed", "the fork settling")
+    expect(main.texts(fork.chatId)).toEqual([`Running on studio: https://studio.kanna.sh/chat/${copy}`, "Tests green."])
+    main.codex.finish(root, "ok")
+    const reports = () => main.prompts(root).flatMap((entry) => entry.kind === "user_prompt" && entry.source?.kind === "report" ? [entry.content] : [])
+    await until(() => reports().some((text) => text.includes("Tests green.")), "the fork's report")
+    expect(reports().find((text) => text.includes("Tests green."))!.split("Tests green.")[0]).not.toContain(`Running on`)
+    expect(worker.entries(workerChatId)).toEqual(before)
+  })
+
+  test("without a message it sits idle and takes a later one", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { root, chatId } = await replied(setup)
+    const fork = await main.orchestrator.forkChat(root, { chatId, title: "Later" })
+    expect(fork.status).toBe("idle")
+    expect(main.store.getChat(fork.chatId)).toMatchObject({ hasMessages: true, lastMessageAt: expect.any(Number) })
+    expect(plane.forwardsOf("send_message")).toEqual([])
+    const copy = remoteOf(main, fork.chatId)
+    expect(copy.cursor).toBe(worker.entries(copy.chatId).length - 1)
+
+    await main.orchestrator.sendMessage(root, { chatId: fork.chatId, title: "Later", message: "go", delivery: "queue" })
+    await until(() => worker.codex.hasOpenTurn(copy.chatId), "the copy's turn")
+    worker.codex.finish(copy.chatId, "Gone.")
+    await until(() => main.orchestrator.readChat({ chatId: fork.chatId }).chat.status === "completed", "the fork settling")
+    expect(main.texts(fork.chatId).slice(1)).toEqual(["Gone."])
+  })
+
+  test("a running source is copied up to its last finished turn, and runs on", async () => {
+    const setup = await account()
+    const { main, worker } = setup
+    const { root, chatId, workerChatId } = await replied(setup)
+    await main.orchestrator.sendMessage(root, { chatId, title: "Fix the build", message: "more", delivery: "queue" })
+    await until(() => worker.codex.hasOpenTurn(workerChatId), "the source's second turn")
+    worker.codex.say(workerChatId, "half done")
+    await until(() => worker.texts(workerChatId).includes("half done"), "the source mid-turn")
+
+    const fork = await main.orchestrator.forkChat(root, { chatId, title: "Branch", message: "other way" })
+    const copy = remoteOf(main, fork.chatId).chatId
+    expect(worker.texts(copy)).toEqual(["Build fixed."])
+    expect(worker.codex.hasOpenTurn(workerChatId)).toBe(true)
+    await until(() => worker.codex.hasOpenTurn(copy), "the copy's turn")
+    worker.codex.finish(copy, "Other way done.")
+    await until(() => main.orchestrator.readChat({ chatId: fork.chatId }).chat.status === "completed", "the fork settling")
+    expect(main.texts(fork.chatId).slice(1)).toEqual(["Other way done."])
+  })
+
+  test("the user's fork is a listed chat of their own, and they can type in it", async () => {
+    const setup = await account()
+    const { main, worker } = setup
+    const { chatId } = await replied(setup)
+    const { chatId: forkId } = (await main.commands.fork(chatId)).result
+    const fork = main.store.getChat(forkId)!
+    expect(fork).toMatchObject({ title: "Fork: Fix the build", provider: "codex", remote: { machine: "studio" }, projectId: main.project.id })
+    for (const field of ["parentChatId", "createdByChatId", "hidden"]) expect(fork).not.toHaveProperty(field)
+    await main.agent.send({ type: "chat.send", chatId: forkId, provider: "codex", content: "hello" })
+    const copy = remoteOf(main, forkId).chatId
+    await until(() => worker.codex.hasOpenTurn(copy), "the copy's turn")
+  })
+
+  test("with machine, a chat main did not start is copied and left alone", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const own = await worker.userChat("the worker user's own")
+    await worker.store.setSessionToken(own, "thread-own")
+    worker.codex.finish(own, "Secret of the ages.")
+    await until(() => worker.orchestrator.readChat({ chatId: own }).chat.status === "completed", "the worker's chat settling")
+    const before = { entries: worker.entries(own), record: structuredClone(worker.store.getChat(own)) }
+    const root = await main.userChat()
+
+    const fork = await main.orchestrator.forkChat(root, { machine: "studio", chatId: own, title: "Carry on", message: "carry on" })
+    const copy = remoteOf(main, fork.chatId).chatId
+    expect(main.store.getChat(fork.chatId)).toMatchObject({ projectId: main.project.id, provider: "codex", remote: { machine: "studio", projectId: worker.project.id, delegator: false } })
+    await until(() => worker.codex.hasOpenTurn(copy), "the copy's turn")
+    // It named no model, so the copy keeps the one its source ran with.
+    expect(worker.codex.turn(copy).model).toBe(worker.codex.turnsFor(own)[0]!.model)
+    worker.codex.finish(copy, "Carried on.")
+    await until(() => main.orchestrator.readChat({ chatId: fork.chatId }).chat.status === "completed", "the fork settling")
+    expect(main.texts(fork.chatId).slice(1)).toEqual(["Carried on."])
+    expect({ entries: worker.entries(own), record: worker.store.getChat(own)! }).toEqual({ entries: before.entries, record: before.record! })
+    // Its own chat still takes no message from main.
+    expect(await main.peer.callPeer("studio", "send_message", { chatId: own, message: "x", title: "x", delivery: "queue" }).catch((error) => error)).toMatchObject({ status: 404 })
+    expect(plane.forwardsOf("create_chat")).toEqual([])
+    await expect(main.orchestrator.forkChat(root, { machine: "studio", title: "x" })).rejects.toThrow("needs chatId")
+  })
+
+  test("a fork whose answers are lost makes one copy", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { root, chatId } = await replied(setup)
+    plane.lostAnswers.set("fork_chat", 2)
+    const fork = await main.orchestrator.forkChat(root, { chatId, title: "Once" })
+    expect(plane.forwardsOf("fork_chat").map((entry) => entry.status)).toEqual([504, 504, 200])
+    expect(forksOn(worker).map((chat) => chat.id)).toEqual([remoteOf(main, fork.chatId).chatId])
+  })
+
+  test("an older worker, and a worker's own refusal, both say why and leave nothing here", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { root, chatId, workerChatId } = await replied(setup)
+    const count = main.store.state.chatsById.size
+    const fork = () => main.orchestrator.forkChat(root, { chatId, title: "A copy" })
+
+    const machine = plane.machines.get("studio")!
+    const handle = machine.handle
+    machine.handle = async (req, url, requestClass) => url.pathname.endsWith("/fork_chat") ? new Response("Not found", { status: 404 }) : handle(req, url, requestClass)
+    await expect(fork()).rejects.toThrow("Update Kanna on studio to fork chats there.")
+    machine.handle = handle
+
+    await expect(main.orchestrator.forkChat(root, { machine: "studio", chatId: "no-such-chat", title: "x" })).rejects.toThrow("studio has no chat no-such-chat.")
+    await expect(main.orchestrator.forkChat(root, { machine: "studio", chatId: peerLinkChatId("main-mac", 0), title: "x" })).rejects.toThrow("not a conversation to fork")
+    await worker.store.setChatProvider(workerChatId, "cursor")
+    await expect(fork()).rejects.toThrow("A Cursor chat cannot be forked")
+    await worker.store.setChatProvider(workerChatId, "codex")
+    await expect(main.orchestrator.forkChat(root, { chatId, title: "x", subchat: false })).rejects.toThrow("always a sub-chat")
+
+    // Main failing after the worker copied: no stand-in is left behind.
+    const setToken = main.store.setSessionToken
+    main.store.setSessionToken = async () => { throw new Error("disk full") }
+    await expect(fork()).rejects.toThrow("disk full")
+    main.store.setSessionToken = setToken
+    expect([...main.store.state.chatsById.values()].filter((chat) => !chat.deletedAt)).toHaveLength(count)
+  })
+
+  test("a chat still in its first turn there has nothing to fork yet", async () => {
+    const setup = await account()
+    const { root, chatId, workerChatId } = await delegated(setup)
+    await setup.worker.store.setSessionToken(workerChatId, "thread-1")
+    await expect(setup.main.orchestrator.forkChat(root, { chatId, title: "x" })).rejects.toThrow("no completed turn to fork from yet")
+  })
+
+  test("a chat in plan mode forks only read-only copies", async () => {
+    const setup = await account()
+    const { plane, main, worker } = setup
+    const { chatId } = await replied(setup)
+    const planner = await main.store.createChat(main.project.id)
+    await main.agent.send({ type: "chat.send", chatId: planner.id, provider: "codex", content: "plan it", planMode: true })
+    await expect(main.orchestrator.forkChat(planner.id, { chatId, title: "x", message: "edit", planMode: false })).rejects.toThrow("must be in plan mode too")
+    expect(plane.forwardsOf("fork_chat")).toEqual([])
+
+    const fork = await main.orchestrator.forkChat(planner.id, { chatId, title: "Look", message: "look" })
+    expect(main.store.getChat(fork.chatId)?.remote).toMatchObject({ planMode: true })
+    const copy = remoteOf(main, fork.chatId).chatId
+    await until(() => worker.codex.hasOpenTurn(copy), "the copy's turn")
+    expect(worker.codex.turn(copy).planMode).toBe(true)
   })
 })
 

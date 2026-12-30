@@ -3648,7 +3648,7 @@ export class AgentCoordinator {
     }
   }
 
-  async forkChat(chatId: string, lineage?: { parentChatId?: string; createdByChatId?: string }, options?: { hidden?: boolean }) {
+  async forkChat(chatId: string, lineage?: { parentChatId?: string; createdByChatId?: string }, options?: { hidden?: boolean; chatId?: string }): Promise<{ chatId: string }> {
     const chat = this.store.requireChat(chatId)
     if (!chat.provider) {
       throw new Error("Chat must have a provider before forking")
@@ -3656,10 +3656,15 @@ export class AgentCoordinator {
     if (!chat.sessionToken && !chat.pendingForkSessionToken) {
       throw new Error("Chat has no session to fork")
     }
-    // The conversation is on the worker, and a copy made here would be a
-    // transcript with nothing behind it.
+    // The conversation is on the worker, so that is where it is copied.
     if (chat.remote) {
-      throw new Error("A chat that runs on another machine cannot be forked.")
+      if (!this.orchestration) throw new Error("This machine cannot reach the account's other machines.")
+      return this.orchestration.forkStandIn(chat, lineage, options)
+    }
+    // It has no fork primitive, so the copy would start a session that knows
+    // nothing of the transcript above it (`canForkChat`).
+    if (chat.provider === "cursor") {
+      throw new Error("A Cursor chat cannot be forked: Cursor has no way to copy a session.")
     }
 
     // A running chat is forkable: the fork branches from the last completed

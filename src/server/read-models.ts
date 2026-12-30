@@ -90,10 +90,10 @@ function canForkChat(
   drainingChatIds: Set<string>,
 ) {
   if (!chat.provider) return false
-  // Its conversation is on another machine (`AgentCoordinator.forkChat` refuses it).
-  if (chat.remote) return false
   // Cursor has no fork/branch primitive, so forking would silently start a fresh session.
-  if (chat.provider === "cursor") return false
+  // For a chat on another machine `provider` is only a label. What runs there is
+  // `remote.provider`, and with none named that machine says whether it forks.
+  if ((chat.remote ? chat.remote.provider : chat.provider) === "cursor") return false
   if (!chat.sessionToken && !chat.pendingForkSessionToken) return false
   // A chat with a turn in flight forks from its last completed turn, so it
   // needs one: a chat still inside its very first turn has no branch point.

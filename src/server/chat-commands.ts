@@ -96,7 +96,7 @@ export function createChatCommands({ store, agent, analytics, delegatorMode }: C
       }
     },
 
-    async fork(chatId: string, lineage?: ChatLineage, options?: { hidden?: boolean }): Promise<ChatCommandOutcome<{ chatId: string }>> {
+    async fork(chatId: string, lineage?: ChatLineage, options?: { hidden?: boolean; chatId?: string }): Promise<ChatCommandOutcome<{ chatId: string }>> {
       const result = await agent.forkChat(chatId, lineage, options)
       return { result, changed: { sidebar: true, localProjects: true } }
     },

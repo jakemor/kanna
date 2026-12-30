@@ -5,6 +5,7 @@ import path from "node:path"
 import { deriveChatSnapshot, deriveChatTouchedFiles, deriveLocalProjectsSnapshot, deriveSidebarData, deriveStatus, SIDEBAR_ACTIVITY_RESOLUTION_MS } from "./read-models"
 import { createEmptyState, type TouchedFile } from "./events"
 import type { WorkingTreeProbe } from "./diff-store"
+import type { AgentProvider } from "../shared/types"
 
 describe("read models", () => {
   test("a chat whose turn a shutdown cut short reads as starting until it resumes", () => {
@@ -872,6 +873,24 @@ describe("read models", () => {
     expect(sidebar.projectGroups[0]?.chats.find((chat) => chat.chatId === "chat-draining")?.canFork).toBeUndefined()
     // Cursor has no fork primitive, so forking is disabled even with a live session.
     expect(sidebar.projectGroups[0]?.chats.find((chat) => chat.chatId === "chat-cursor")?.canFork).toBeUndefined()
+  })
+
+  test("forks a chat on another machine by what runs there, not by its label here", () => {
+    const state = createEmptyState()
+    state.projectsById.set("project-1", { id: "project-1", localPath: "/tmp/project", title: "Project", createdAt: 1, updatedAt: 1 })
+    state.projectIdsByPath.set("/tmp/project", "project-1")
+    const add = (id: string, provider: AgentProvider, remoteProvider: string | undefined, sessionToken: string | null) => state.chatsById.set(id, {
+      id, projectId: "project-1", title: id, createdAt: 1, updatedAt: 1, unread: false, provider, planMode: false, autoPlan: false,
+      sessionToken, lastTurnOutcome: null, remote: { machine: "studio", projectId: "p", delegator: false, ...(remoteProvider ? { provider: remoteProvider } : {}) },
+    })
+    add("codex", "codex", "codex", "w1:3")
+    add("unnamed", "cursor", undefined, "w2:3")
+    add("cursor", "cursor", "cursor", "w3:3")
+    add("not-started", "codex", "codex", null)
+    add("first-turn", "codex", "codex", "w4:0")
+
+    const chats = deriveSidebarData(state, new Map([["first-turn", "running"]])).projectGroups[0]!.chats
+    expect(chats.filter((chat) => chat.canFork).map((chat) => chat.chatId).sort()).toEqual(["codex", "unnamed"])
   })
 
   describe("uncommittedWork", () => {

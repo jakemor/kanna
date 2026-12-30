@@ -346,7 +346,7 @@ function formatMegabytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function getForkedChatTitle(title: string) {
+export function getForkedChatTitle(title: string) {
   const trimmed = title.trim()
   if (!trimmed) return "Fork: New Chat"
   return trimmed.startsWith("Fork: ") ? trimmed : `Fork: ${trimmed}`
@@ -1569,7 +1569,7 @@ export class EventStore {
    */
   async forkChat(
     sourceChatId: string,
-    options?: { atLastCompletedTurn?: boolean; parentChatId?: string; createdByChatId?: string; hidden?: boolean },
+    options?: { atLastCompletedTurn?: boolean; parentChatId?: string; createdByChatId?: string; hidden?: boolean; chatId?: string },
   ) {
     const sourceChat = this.requireChat(sourceChatId)
     const sourceSessionToken = sourceChat.sessionToken ?? sourceChat.pendingForkSessionToken ?? null
@@ -1605,7 +1605,7 @@ export class EventStore {
           lastAgentMessageAt: sourceChat.lastAgentMessageAt,
         }
 
-    const chatId = crypto.randomUUID()
+    const chatId = options?.chatId ?? crypto.randomUUID()
     const createdAt = Date.now()
     const createEvent: ChatEvent = {
       v: STORE_VERSION,
@@ -2418,7 +2418,7 @@ export class EventStore {
    * Only ever moves forward, and only writes when it actually moves, so
    * replaying a prompt (or a fork inheriting one) adds nothing to the log.
    */
-  private async recordLastMessageAt(chatId: string, at: number | undefined) {
+  async recordLastMessageAt(chatId: string, at: number | undefined) {
     if (at == null) return
     const chat = this.state.chatsById.get(chatId)
     if (!chat || (chat.lastMessageAt ?? 0) >= at) return

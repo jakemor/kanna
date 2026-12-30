@@ -1,6 +1,6 @@
 import process from "node:process"
 import { spawnSync } from "node:child_process"
-import { hasCommand, spawnDetached } from "./process-utils"
+import { hasCommand, spawnDetached, spawnTarget } from "./process-utils"
 import { APP_NAME, CLI_COMMAND, getDataDirDisplay, getDataRootDirDisplay, LOG_PREFIX, PACKAGE_NAME } from "../shared/branding"
 import type { ShareMode } from "../shared/share"
 import { assertNoHostOverride, getShareCliFlag, isShareEnabled, isTokenShareMode } from "../shared/share"
@@ -773,7 +773,9 @@ export function installPackageVersion(packageName: string, version: string) {
   // machines that hit 0.57.0's nightly bug can still auto-update.
   repairBunGlobalManifest()
 
-  const result = spawnSync("bun", ["install", "-g", `${packageName}@${version}`], {
+  // The update check at startup runs before the server inherits the login
+  // shell's PATH, so `bun` may be somewhere a bare name wouldn't be found.
+  const result = spawnSync(spawnTarget("bun"), ["install", "-g", `${packageName}@${version}`], {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
   })

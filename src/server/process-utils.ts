@@ -21,7 +21,7 @@ export function spawnDetached(command: string, args: string[]) {
   return new Promise<void>((resolve, reject) => {
     let child
     try {
-      child = spawn(command, args, { stdio: "ignore", detached: true })
+      child = spawn(spawnTarget(command), args, { stdio: "ignore", detached: true })
     } catch (error) {
       reject(formatSpawnError(command, error))
       return
@@ -40,9 +40,28 @@ export function spawnDetached(command: string, args: string[]) {
   })
 }
 
-export function hasCommand(command: string) {
-  const result = spawnSync("sh", ["-lc", `command -v ${command}`], { stdio: "ignore" })
-  return result.status === 0
+/**
+ * Whether `command` can be run here. Never the login shell's word alone: a
+ * profile line `sh` can't parse (Swiftly's bash-only env.sh under dash) kills
+ * that shell before it looks, and every command then reads as missing, which
+ * once made Kanna refuse its own updates with "Bun not found".
+ *
+ * A hit may be one the server's own PATH misses, so spawn it through
+ * `spawnTarget`, not by bare name.
+ */
+export function hasCommand(command: string, homeDir = homedir()) {
+  return resolveCommandPath(command, homeDir) !== null
+}
+
+/**
+ * What to hand `spawn` for a command `hasCommand` found: its absolute path,
+ * since spawn searches only this process's PATH. An unknown command keeps its
+ * name, so the spawn error still names it. Windows keeps the bare name: spawn
+ * does its own PATHEXT lookup there.
+ */
+export function spawnTarget(command: string, homeDir = homedir()) {
+  if (process.platform === "win32") return command
+  return resolveCommandPath(command, homeDir) ?? command
 }
 
 function succeedsAsync(command: string, args: string[]) {
@@ -65,11 +84,15 @@ function succeedsAsync(command: string, args: string[]) {
  * Windows has no `sh`, so asking it there would report every command missing
  * and quietly grey out the whole menu; `where` is the equivalent lookup.
  */
-export function commandExists(command: string) {
+export async function commandExists(command: string, homeDir = homedir()) {
   if (process.platform === "win32") {
     return succeedsAsync("where", [command])
   }
-  return succeedsAsync("sh", ["-lc", `command -v ${command}`])
+  // The same three places, in the same order, as `resolveCommandPath`: the
+  // menu must offer exactly what `hasCommand` will agree to open.
+  if (findOnOwnPath(command)) return true
+  if (await succeedsAsync("sh", ["-lc", `command -v -- ${command}`])) return true
+  return findInUserBinDirs(command, homeDir) !== null
 }
 
 /** `canOpenMacApp` without blocking the event loop. */
@@ -100,6 +123,14 @@ function findInUserBinDirs(command: string, homeDir: string): string | null {
 }
 
 /**
+ * PATH is passed explicitly because Bun.which otherwise reads the startup
+ * environment and misses what `inheritShellPath` added.
+ */
+function findOnOwnPath(command: string) {
+  return Bun.which(command, { PATH: process.env.PATH ?? "" })
+}
+
+/**
  * Resolve a command to an absolute path using a login shell, so binaries the
  * server process's own PATH misses (npm globals, ~/.local/bin) are still
  * found — the server may have been launched from launchd/systemd/cron.
@@ -115,9 +146,7 @@ export function resolveCommandPath(command: string, homeDir = homedir()): string
   // shell exists to cover — so it is a fast path, not a replacement.
   // Deliberately not memoized: callers that need to re-resolve after an install
   // (provider-auth's `fresh` option) must not be served a stale path.
-  // PATH is passed explicitly because Bun.which otherwise reads the startup
-  // environment and misses what `inheritShellPath` added.
-  const direct = Bun.which(command, { PATH: process.env.PATH ?? "" })
+  const direct = findOnOwnPath(command)
   if (direct) return direct
 
   const result = spawnSync("sh", ["-lc", `command -v -- ${command}`], {
@@ -160,8 +189,9 @@ export function parseShellPathOutput(output: string) {
  * found" for CLIs that work in the user's terminal. `resolveCommandPath`
  * covers the few binaries Kanna runs itself; this covers what agents run.
  *
- * `-i` is what reads ~/.zshrc. `printenv` rather than `$PATH` so fish, which
- * joins list variables with spaces, prints the same thing.
+ * `-i` is what reads ~/.zshrc. It also keeps `sh` going past a profile line it
+ * can't parse, which ends a plain `sh -lc`. `printenv` rather than `$PATH` so
+ * fish, which joins list variables with spaces, prints the same thing.
  */
 export async function inheritShellPath() {
   if (process.platform === "win32") return

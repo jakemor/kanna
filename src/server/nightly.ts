@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { LOG_PREFIX } from "../shared/branding"
 import type { UpdateInstallAttemptResult } from "./cli-runtime"
-import { hasCommand } from "./process-utils"
+import { hasCommand, spawnTarget } from "./process-utils"
 import { CLI_CHILD_MODE, CLI_CHILD_MODE_ENV_VAR } from "./restart"
 
 // Nightly channel: build the repo's main branch from source and install it as
@@ -72,7 +72,7 @@ function runCommandWithTimeout(command: string, args: string[], cwd: string, env
       resolve({ ok, output })
     }
 
-    const child = spawn(command, args, {
+    const child = spawn(spawnTarget(command), args, {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       ...(env ? { env: { ...process.env, ...env } } : {}),

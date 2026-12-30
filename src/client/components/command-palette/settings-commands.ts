@@ -28,6 +28,7 @@ import type {
   SubmitWhileRunning,
 } from "../../../shared/types"
 import { SETTINGS_ROWS, type SettingsRowDef } from "../../app/settings/registry"
+import { canSetRelevant, showsRelevant } from "../../stores/relevantSectionStore"
 import type { MacSetupState } from "../../lib/macApp"
 
 /**
@@ -163,15 +164,17 @@ export function buildSettingsCommands({ appSettings, theme, mac }: SettingsComma
       icon: AppWindow,
       patch: (next) => ({ projectIconsInChats: next }),
     }))
-    list.push(toggle({
-      id: "toggle-relevant-section",
-      on: appSettings.relevantSectionEnabled !== false,
-      onTitle: "Show Relevant",
-      offTitle: "Hide Relevant",
-      row: SETTINGS_ROWS.relevantSection,
-      icon: ListFilter,
-      patch: (next) => ({ relevantSectionEnabled: next }),
-    }))
+    if (canSetRelevant(appSettings)) {
+      list.push(toggle({
+        id: "toggle-relevant-section",
+        on: showsRelevant(appSettings),
+        onTitle: "Show Relevant",
+        offTitle: "Hide Relevant",
+        row: SETTINGS_ROWS.relevantSection,
+        icon: ListFilter,
+        patch: (next) => ({ relevantSectionEnabled: next }),
+      }))
+    }
     list.push(toggle({
       id: "toggle-delegator-mode",
       on: appSettings.delegatorMode !== false,

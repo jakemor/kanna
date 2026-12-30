@@ -232,7 +232,9 @@ function toSnapshot(
     providerDefaults: state.providerDefaults,
     newSidebarEnabled: state.newSidebarEnabled,
     ...(state.projectIconsInChats === false ? { projectIconsInChats: false } : {}),
-    ...(state.relevantSectionEnabled === false ? { relevantSectionEnabled: false } : {}),
+    // Sent on or off, though the file holds only off: a client offers the
+    // switch only when the server names it, which an older one never does.
+    relevantSectionEnabled: state.relevantSectionEnabled !== false,
     ...(state.delegatorMode === false ? { delegatorMode: false } : {}),
     ...(state.chatTabsEnabled === true ? { chatTabsEnabled: true } : {}),
     ...(state.widgetsPeekEnabled === true ? { widgetsPeekEnabled: true } : {}),

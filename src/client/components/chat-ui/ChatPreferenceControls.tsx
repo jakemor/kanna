@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react"
-import { Box, Brain, Gauge, ListTodo, LockOpen, Plus, Search, Sparkles } from "lucide-react"
+import { Box, Brain, Check, Gauge, ListTodo, LockOpen, Plus, Search, Sparkles } from "lucide-react"
 import {
   resolveModelLabel,
   type AgentProvider,
@@ -34,6 +34,7 @@ export function PopoverMenuItem({
   description,
   disabled,
   trailing,
+  checked,
 }: {
   onClick: () => void
   selected: boolean
@@ -43,11 +44,14 @@ export function PopoverMenuItem({
   disabled?: boolean
   /** Right-aligned adornment (e.g. a "Sign In" pill). */
   trailing?: React.ReactNode
+  /** Makes the row a switch: a tick at the right while on. `selected` is for a row that is one choice of several. */
+  checked?: boolean
 }) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
+      aria-pressed={checked}
       className={cn(
         "w-full flex items-center gap-2 text-left [&>svg]:shrink-0 px-3 py-2 transition-colors",
         selected ? "bg-muted" : "hover:bg-muted/50",
@@ -60,6 +64,7 @@ export function PopoverMenuItem({
         {description ? <div className="text-xs text-muted-foreground">{description}</div> : null}
       </div>
       {trailing}
+      {checked ? <Check className="h-4 w-4" /> : null}
     </button>
   )
 }

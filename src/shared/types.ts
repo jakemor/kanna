@@ -1539,8 +1539,8 @@ export interface AppSettingsSnapshot {
   projectIconsInChats?: boolean
   /**
    * Show the "Relevant" section in lists of chats and of channels. Off, what
-   * it would hold is listed by date with the rest. On unless false, and
-   * absent when on.
+   * it would hold is listed by date with the rest. On unless false. Absent
+   * from older servers, where there is no switch to offer.
    */
   relevantSectionEnabled?: boolean
   /**

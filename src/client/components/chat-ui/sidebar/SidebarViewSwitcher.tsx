@@ -1,5 +1,6 @@
 import { Archive, Folder, Hash, ListFilter, MessageCircle } from "lucide-react"
 import { cn } from "../../../lib/utils"
+import { useCanSetRelevant, useShowRelevant } from "../../../stores/relevantSectionStore"
 import { buttonVariants } from "../../ui/button"
 import { InputPopover, PopoverMenuItem } from "../ChatPreferenceControls"
 
@@ -7,7 +8,8 @@ import { InputPopover, PopoverMenuItem } from "../ChatPreferenceControls"
 export type SidebarView = "recents" | "projects" | "channels" | "archived"
 
 /**
- * Swaps the sidebar between its Chats, Projects, Channels and Archived views.
+ * Swaps the sidebar between its Chats, Projects, Channels and Archived views,
+ * and turns the Relevant section on or off in all of them.
  *
  * Sits at the right end of the New Chat row — one fixed spot that doesn't move
  * with the view or with which section happens to render first. It is the
@@ -19,10 +21,15 @@ export type SidebarView = "recents" | "projects" | "channels" | "archived"
 export function SidebarViewSwitcher({
   view,
   onChange,
+  onShowRelevantChange,
 }: {
   view: SidebarView
   onChange: (view: SidebarView) => void
+  /** Writes the setting Settings > General > Show Relevant does. */
+  onShowRelevantChange: (show: boolean) => void
 }) {
+  const canSetRelevant = useCanSetRelevant()
+  const showRelevant = useShowRelevant()
   return (
     <InputPopover
       // Right-edge trigger: hang the 16rem panel leftward, into the sidebar.
@@ -72,6 +79,22 @@ export function SidebarViewSwitcher({
             icon={<Archive className="h-4 w-4" />}
             label="Archived"
           />
+          {canSetRelevant ? (
+            <>
+              {/* Not a fifth view: a band sets the switch apart from the choice above it. */}
+              <div role="separator" className="h-1.5 bg-muted/60" />
+              <PopoverMenuItem
+                onClick={() => {
+                  close()
+                  onShowRelevantChange(!showRelevant)
+                }}
+                selected={false}
+                checked={showRelevant}
+                icon={<ListFilter className="h-4 w-4" />}
+                label="Show Relevant"
+              />
+            </>
+          ) : null}
         </>
       )}
     </InputPopover>

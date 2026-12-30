@@ -343,6 +343,10 @@ function KannaLayout() {
       console.warn("[cloud] Could not save dismissing Kanna Cloud setup", error)
     })
   }, [state.handleWriteAppSettings])
+  const handleShowRelevantChange = useCallback((show: boolean) => {
+    // Applied before the round trip too, and put back by it on failure.
+    void state.handleWriteAppSettings({ relevantSectionEnabled: show }).catch(() => {})
+  }, [state.handleWriteAppSettings])
   // Rendered inline rather than through a `useMemo`: `KannaSidebar` is memoized
   // and every prop below is now stable, so React skips it on its own. The memo
   // wrapper used to be defeated anyway — its dep list named the sidebar
@@ -383,6 +387,7 @@ function KannaLayout() {
       updateSnapshot={state.updateSnapshot}
       onOpenChangelog={handleOpenChangelog}
       onDismissCloudSetup={handleDismissCloudSetup}
+      onShowRelevantChange={handleShowRelevantChange}
     />
   )
 

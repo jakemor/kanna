@@ -35,6 +35,18 @@ useAppSettingsStore.subscribe((state, previous) => {
   if (state.settings !== previous.settings) remember(state.settings)
 })
 
+/**
+ * Whether to offer the switch at all. A server that has the setting always
+ * says which way it is; an older one says nothing, and would drop the write.
+ */
+export function canSetRelevant(settings: Pick<AppSettingsSnapshot, "relevantSectionEnabled"> | null): boolean {
+  return typeof settings?.relevantSectionEnabled === "boolean"
+}
+
+export function useCanSetRelevant(): boolean {
+  return useAppSettingsStore((state) => canSetRelevant(state.settings))
+}
+
 export function useShowRelevant(): boolean {
   return useAppSettingsStore((state) => showsRelevant(state.settings))
 }

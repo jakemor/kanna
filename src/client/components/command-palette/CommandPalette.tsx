@@ -68,7 +68,7 @@ import { usePendingSendStore } from "../../stores/pendingSendStore"
 import { useRightSidebarStore, useWidgetsOpen } from "../../stores/rightSidebarStore"
 import { getPaneChatKey, usePaneChatKey } from "../../lib/paneVisibility"
 import { setFocusMode, useFocusModeEnabled } from "../../stores/focusModeStore"
-import { useShowRelevant } from "../../stores/relevantSectionStore"
+import { useCanSetRelevant, useShowRelevant } from "../../stores/relevantSectionStore"
 import { useSidebarStore } from "../../stores/sidebarStore"
 import { useTerminalLayoutStore } from "../../stores/terminalLayoutStore"
 import { useTerminalPreferencesStore } from "../../stores/terminalPreferencesStore"
@@ -110,6 +110,7 @@ import {
   type SidebarThread,
 } from "./actions"
 import { CloneProgressBlock, PaletteErrorRow, RepoResultContent } from "./add-project-rows"
+import { SETTINGS_ROWS } from "../../app/settings/registry"
 import { buildSettingsCommands, type SettingsCommandEffect } from "./settings-commands"
 import { ProjectChatSections, ThreadItem } from "./ProjectChatSections"
 import { useDirectoryBrowser } from "./useDirectoryBrowser"
@@ -352,7 +353,12 @@ export function CommandPalette({ state }: { state: KannaState }) {
     () => flattenVisibleProjectGroups(sidebarData.projectGroups),
     [sidebarData]
   )
-  const settingsEntries = useMemo(() => getSettingsPaletteEntries(), [])
+  const canSetRelevant = useCanSetRelevant()
+  // Settings leaves the row out on a server without the setting, so nothing leads to it.
+  const settingsEntries = useMemo(
+    () => getSettingsPaletteEntries().filter((entry) => canSetRelevant || entry.id !== `settings-row-${SETTINGS_ROWS.relevantSection.id}`),
+    [canSetRelevant]
+  )
 
   const close = useCallback(() => setOpen(false), [])
 

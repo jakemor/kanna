@@ -31,6 +31,7 @@ import {
   type ChatSoundId,
   type ChatSoundPreference,
 } from "../../stores/chatSoundPreferencesStore"
+import { canSetRelevant, showsRelevant } from "../../stores/relevantSectionStore"
 import { requestChatBrowserNotificationPermission } from "../../lib/chatBrowserNotifications"
 import {
   DEFAULT_TRANSCRIPT_WINDOW_ASSISTANT_MESSAGES,
@@ -428,15 +429,17 @@ export function GeneralSection({
               aria-label={SETTINGS_ROWS.projectIconsInChats.title}
             />
           </SettingsRow>
-          <SettingsRow def={SETTINGS_ROWS.relevantSection}>
-            <Switch
-              checked={appSettings?.relevantSectionEnabled !== false}
-              onCheckedChange={(checked) => {
-                void handleRelevantSectionChange(checked)
-              }}
-              aria-label={SETTINGS_ROWS.relevantSection.title}
-            />
-          </SettingsRow>
+          {canSetRelevant(appSettings) ? (
+            <SettingsRow def={SETTINGS_ROWS.relevantSection}>
+              <Switch
+                checked={showsRelevant(appSettings)}
+                onCheckedChange={(checked) => {
+                  void handleRelevantSectionChange(checked)
+                }}
+                aria-label={SETTINGS_ROWS.relevantSection.title}
+              />
+            </SettingsRow>
+          ) : null}
           <SettingsRow def={SETTINGS_ROWS.chatTabs}>
             <Switch
               checked={appSettings?.chatTabsEnabled === true}

@@ -9,6 +9,7 @@ const appSettings: NonNullable<SettingsCommandInput["appSettings"]> = {
   chatBrowserNotificationPreference: "never",
   submitWhileRunning: "queue",
   newSidebarEnabled: true,
+  relevantSectionEnabled: true,
   chatTabsEnabled: false,
   terminal: { webglRenderer: false },
 }
@@ -83,6 +84,9 @@ describe("buildSettingsCommands", () => {
     const off = build({ appSettings: { ...appSettings, relevantSectionEnabled: false } })
     expect(byId(off, "toggle-relevant-section").title).toBe("Show Relevant")
     expect(topMatch(build(), "relevant")).toBe("toggle-relevant-section")
+    // An older server doesn't name the setting, and would drop the write.
+    const older = build({ appSettings: { ...appSettings, relevantSectionEnabled: undefined } })
+    expect(older.map((item) => item.id)).not.toContain("toggle-relevant-section")
   })
 
   test("Delegator Mode is on unless turned off", () => {

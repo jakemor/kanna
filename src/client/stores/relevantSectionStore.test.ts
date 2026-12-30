@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { AppSettingsSnapshot } from "../../shared/types"
 import { useAppSettingsStore } from "./appSettingsStore"
-import { showsRelevant } from "./relevantSectionStore"
+import { canSetRelevant, showsRelevant } from "./relevantSectionStore"
 
 const settings = (relevantSectionEnabled?: boolean) => ({ relevantSectionEnabled }) as AppSettingsSnapshot
 const originalWindow = globalThis.window
@@ -27,6 +27,13 @@ describe("showsRelevant", () => {
     expect(showsRelevant(settings())).toBe(true)
     expect(showsRelevant(settings(true))).toBe(true)
     expect(showsRelevant(settings(false))).toBe(false)
+  })
+
+  test("can be set only on a server that says which way it is", () => {
+    expect(canSetRelevant(settings(true))).toBe(true)
+    expect(canSetRelevant(settings(false))).toBe(true)
+    expect(canSetRelevant(settings())).toBe(false)
+    expect(canSetRelevant(null)).toBe(false)
   })
 
   test("until the settings arrive, is what they last said", () => {

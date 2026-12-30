@@ -100,6 +100,7 @@ function expectedSettingsSnapshot(filePath: string, overrides: Partial<AppSettin
       },
     },
     newSidebarEnabled: true,
+    relevantSectionEnabled: true,
     newProjectsDirectory: "~/Kanna",
     warning: null,
     filePathDisplay: filePath,
@@ -349,14 +350,16 @@ describe("AppSettingsManager", () => {
     const manager = new AppSettingsManager(filePath)
     await manager.initialize()
 
-    expect(manager.getSnapshot()).not.toHaveProperty("relevantSectionEnabled")
+    // The snapshot always says, which is how a client knows this server has the setting.
+    expect(manager.getSnapshot().relevantSectionEnabled).toBe(true)
+    expect(JSON.parse(await readFile(filePath, "utf8"))).not.toHaveProperty("relevantSectionEnabled")
     expect((await manager.writePatch({ relevantSectionEnabled: false })).relevantSectionEnabled).toBe(false)
     expect((JSON.parse(await readFile(filePath, "utf8")) as { relevantSectionEnabled?: boolean }).relevantSectionEnabled).toBe(false)
     // Off survives a restart, and a write of something else.
     const restarted = new AppSettingsManager(filePath)
     await restarted.initialize()
     expect((await restarted.writePatch({ theme: "dark" })).relevantSectionEnabled).toBe(false)
-    expect(await restarted.writePatch({ relevantSectionEnabled: true })).not.toHaveProperty("relevantSectionEnabled")
+    expect((await restarted.writePatch({ relevantSectionEnabled: true })).relevantSectionEnabled).toBe(true)
     expect(JSON.parse(await readFile(filePath, "utf8"))).not.toHaveProperty("relevantSectionEnabled")
 
     manager.dispose()

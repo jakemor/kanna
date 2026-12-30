@@ -114,6 +114,7 @@ interface KannaSidebarProps {
   onSetupGit: (chatId: string) => void
   /** Hides the "Setup Kanna Cloud" prompt for good; Settings › Kanna Cloud still pairs. */
   onDismissCloudSetup: () => void
+  onShowRelevantChange: (show: boolean) => void
   onRenameProject: (projectId: string, sidebarTitle: string | undefined, realTitle: string) => void
   onHideProject: (projectId: string) => void
   onReorderProjectGroups: (projectIds: string[]) => void
@@ -364,6 +365,7 @@ function KannaSidebarImpl({
   updateSnapshot,
   onOpenChangelog,
   onDismissCloudSetup,
+  onShowRelevantChange,
 }: KannaSidebarProps) {
   // The one place that wants the whole snapshot. Selected here rather than
   // passed down so a sidebar push re-renders this component and nothing above
@@ -1213,7 +1215,7 @@ function KannaSidebarImpl({
                         <span>New Chat</span>
                       </button>
                       <div className="absolute inset-y-0 right-0 flex items-center">
-                        <SidebarViewSwitcher view={sidebarView} onChange={setSidebarView} />
+                        <SidebarViewSwitcher view={sidebarView} onChange={setSidebarView} onShowRelevantChange={onShowRelevantChange} />
                       </div>
                     </div>
                   </>

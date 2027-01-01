@@ -71,8 +71,8 @@ export const DelegatedList = memo(function DelegatedList({ item, onClose }: {
   } : null), [actions, openChat])
 
   // The header is the delegator's name and nothing else. The pane was
-  // opened by the compass in the navbar and sits beside that chat's title,
-  // so a compass and the word "Delegated" here said it a third time. What
+  // opened by the delegator's mark in the navbar and sits beside that chat's title,
+  // so the mark and the word "Delegated" here said it a third time. What
   // the pane is stays in its accessible name, which has no navbar to lean on.
   const title = delegatedListTitle(delegator?.title)
   const named = delegator !== null && delegator !== undefined && !isUnnamedDelegator(delegator.title)

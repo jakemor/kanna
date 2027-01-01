@@ -4,7 +4,6 @@ import {
   BellRing,
   ChartNoAxesColumn,
   Coffee,
-  Compass,
   Cpu,
   CornerDownLeft,
   FlaskConical,
@@ -30,6 +29,7 @@ import type {
 import { SETTINGS_ROWS, type SettingsRowDef } from "../../app/settings/registry"
 import { canSetRelevant, showsRelevant } from "../../stores/relevantSectionStore"
 import type { MacSetupState } from "../../lib/macApp"
+import { DelegatorIcon } from "../chat-ui/delegator-icon"
 
 /**
  * The palette's commands that change a setting outright, as opposed to the
@@ -181,8 +181,7 @@ export function buildSettingsCommands({ appSettings, theme, mac }: SettingsComma
       onTitle: "Enable Delegator Mode",
       offTitle: "Disable Delegator Mode",
       row: SETTINGS_ROWS.delegatorMode,
-      // The delegator's mark (`DelegatorIcon`), which is Lucide's compass.
-      icon: Compass,
+      icon: DelegatorIcon,
       patch: (next) => ({ delegatorMode: next }),
     }))
     // The setting is a "disable", so turning it on is what the first title says.

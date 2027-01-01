@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import type { SidebarChatRow } from "../../../shared/types"
 import type { SidebarThread } from "../../lib/thread-sections"
 import { TooltipProvider } from "../ui/tooltip"
+import { DelegatorIcon } from "./delegator-icon"
 import { renderChatStatusDot, ThreadRowContent } from "./ThreadRowContent"
 
 const baseChat: SidebarChatRow = {
@@ -275,11 +276,21 @@ describe("ThreadRowContent detail label", () => {
 
 describe("ThreadRowContent and delegators", () => {
   const iconUrl = "/api/project-icons/0123456789abcdef-0123456789ab.png"
+  const DELEGATOR_MARK = 'data-part="delegator"'
+
+  // Without this, a renamed marker would leave the checks below passing on nothing.
+  test("the delegator's mark is found by its marker, at its own weight", () => {
+    const html = renderToStaticMarkup(<DelegatorIcon strokeWidth={2} className="h-4" />)
+    expect(html).toContain(DELEGATOR_MARK)
+    expect(html).toContain('stroke-width="1.5"')
+    // Lucide's default width: the navbar button sets only a height.
+    expect(html).toContain('width="24"')
+  })
 
   // With Delegator mode most chats are delegators, so a row does not say it.
-  test("a delegator's row is drawn as any chat's: no compass, its harness or project icon", () => {
+  test("a delegator's row is drawn as any chat's: no mark of its own, its harness or project icon", () => {
     const plain = renderRow({ thread: thread({ delegator: true }), showStatus: true, detailLabel: "4h" })
-    expect(plain).not.toContain("lucide-compass")
+    expect(plain).not.toContain(DELEGATOR_MARK)
     expect(plain).toBe(renderRow({ thread: thread(), showStatus: true, detailLabel: "4h" }))
 
     const withProjectIcon = renderRow({
@@ -288,18 +299,18 @@ describe("ThreadRowContent and delegators", () => {
       detailLabel: null,
     })
     expect(withProjectIcon).toContain(`src="${iconUrl}"`)
-    expect(withProjectIcon).not.toContain("lucide-compass")
+    expect(withProjectIcon).not.toContain(DELEGATOR_MARK)
   })
 
-  test("a status mark or the draft pencil takes the slot, with no compass anywhere", () => {
+  test("a status mark or the draft pencil takes the slot, with no delegator's mark anywhere", () => {
     for (const hoverActions of [undefined, <button key="a">Archive</button>]) {
       const running = renderRow({ thread: thread({ delegator: true, status: "running" }), showStatus: true, detailLabel: "4h", hoverActions })
       expect(running).toContain("animate-spin")
-      expect(running).not.toContain("lucide-compass")
+      expect(running).not.toContain(DELEGATOR_MARK)
 
       const drafted = renderRow({ thread: thread({ delegator: true }), showStatus: true, hasDraft: true, detailLabel: "4h", hoverActions })
       expect(drafted).toContain("lucide-pencil-line")
-      expect(drafted).not.toContain("lucide-compass")
+      expect(drafted).not.toContain(DELEGATOR_MARK)
     }
   })
 })
